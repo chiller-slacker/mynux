@@ -1,0 +1,10 @@
+import std.json
+function main {
+    let a collections.list 1
+    collections.push $a $a
+    try {
+        json.stringify $a
+    } catch e {
+        echo "json-cycle-caught"
+    }
+}

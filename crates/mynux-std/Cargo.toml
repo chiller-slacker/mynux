@@ -1,0 +1,5 @@
+[package]
+name = "mynux-std"
+version.workspace = true
+edition.workspace = true
+

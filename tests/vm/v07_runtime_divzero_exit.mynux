@@ -1,0 +1,4 @@
+function main {
+    let zero 10 / 0
+    echo $zero
+}

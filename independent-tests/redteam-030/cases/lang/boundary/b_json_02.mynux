@@ -1,0 +1,10 @@
+import std.json
+function main {
+    let m collections.map "self" 1
+    collections.set $m "self" $m
+    try {
+        json.stringify $m
+    } catch e {
+        echo "json-map-cycle-caught"
+    }
+}

@@ -1,0 +1,1 @@
+printf '<%s>\n' ${NO_SUCH_VAR}

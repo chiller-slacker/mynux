@@ -1,0 +1,10 @@
+import examples.mod_counter
+
+function main {
+    echo "start:" $mod_counter.counter
+    let a mod_counter.inc
+    let b mod_counter.inc
+    echo "values:" $a $b $mod_counter.counter
+    let c (mod_counter.inc)
+    echo "more:" $c $mod_counter.counter
+}

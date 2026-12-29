@@ -1,0 +1,9 @@
+function main {
+    # 示例目录里放了一个 sample.rs；grep 用 \.rs$ 精确匹配以 .rs 结尾的行
+    ls -la examples | grep "\.rs$" | wc -l
+
+    let output capture ls -la examples | grep "\.rs$"
+    let result run ls -la examples
+    echo "exit:" $result.code
+    echo $output
+}

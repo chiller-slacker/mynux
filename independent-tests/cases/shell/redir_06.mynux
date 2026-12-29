@@ -1,0 +1,1 @@
+sh -c 'echo O; echo E >&2' > m_redir_both 2>&1; cat m_redir_both

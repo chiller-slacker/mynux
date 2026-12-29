@@ -1,0 +1,9 @@
+import std.fs
+import std.collections
+
+# 运行时把 __BENCH_FILE__ 替换为写入阶段留下的临时文件绝对路径。
+function main {
+    let back fs.read_file "__BENCH_FILE__"
+    echo "len:" (collections.len $back)
+    return 0
+}

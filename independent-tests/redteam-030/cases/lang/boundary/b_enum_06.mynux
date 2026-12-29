@@ -1,0 +1,8 @@
+enum Color { Red Green Blue }
+function main {
+    let c Color.Green
+    match c {
+        case Color.Red { echo r }
+        default { echo other }
+    }
+}

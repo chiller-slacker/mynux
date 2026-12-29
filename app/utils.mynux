@@ -1,0 +1,30 @@
+module app.utils
+
+# 私有函数：其他模块不能通过 utils.secret 访问
+function secret returns:Text {
+    return "hidden"
+}
+
+pub function double x:Int returns:Int {
+    return x * 2
+}
+
+pub class Point {
+    field x Int
+    field y Int
+
+    constructor x:Int y:Int {
+        set self.x x
+        set self.y y
+    }
+
+    method sum returns:Int {
+        return self.x + self.y
+    }
+
+    method add dx:Int dy:Int returns:Int {
+        set self.x self.x + dx
+        set self.y self.y + dy
+        return self.x + self.y
+    }
+}

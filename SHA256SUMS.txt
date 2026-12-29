@@ -1,0 +1,2 @@
+bfe01bbcf6c64ba09c7618983213f6aad11f3b3db8fa2ccb306d42c02f4353c5  Mynux-0.3-Windows.zip
+46e0dbfca7496cff94eed9057397c6ca7da97fde4517c74e8d2d42b8feafeaa0  Mynux-0.3-Linux.tar.gz

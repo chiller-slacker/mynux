@@ -1,0 +1,5 @@
+true && printf '%s\n' yes
+false || printf '%s\n' no
+sh -c 'exit 3'
+printf 'code:%s\n' "$?"
+printf 'expr:%s\n' "$(printf '%s-%s' a b)"

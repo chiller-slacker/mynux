@@ -1,0 +1,36 @@
+class Box {
+    field v Int
+    constructor v:Int {
+        set self.v v
+    }
+    method add x:Int returns:Int {
+        set self.v self.v + x
+        return self.v
+    }
+}
+
+class EmptyBox {
+    field x Int
+    method peek returns:Int {
+        return self.x
+    }
+}
+
+function main {
+    let b Box 10
+    echo "add:" (b.add 5)
+    echo "v:" (b.v)
+    let b2 Box 1
+    echo "b2:" (b2.add 2)
+    try {
+        set b.v "bad"
+    } catch e {
+        echo "field-type"
+    }
+    try {
+        let c EmptyBox
+        echo $c
+    } catch e {
+        echo "no-ctor"
+    }
+}

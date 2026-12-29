@@ -1,0 +1,7 @@
+function main {
+    let x 11 + 27
+    let flag 11 > 27
+    let rem 11 % 27
+    echo "v:" $x "cmp:" $flag "mod:" $rem
+    echo "bool:" (true and false or true) "not:" (not false)
+}

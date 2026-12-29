@@ -1,0 +1,7 @@
+function main {
+    let x -21 + -19
+    let flag -21 == -19
+    let y -21 % -19
+    echo "v:" $x "mod:" $y "cmp:" $flag
+    echo "bool:" (true and false or true) "not:" (not false)
+}

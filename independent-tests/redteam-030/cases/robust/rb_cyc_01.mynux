@@ -1,0 +1,6 @@
+function main {
+    let a collections.list 1
+    collections.push $a $a
+    echo $a
+    echo (a == a)
+}

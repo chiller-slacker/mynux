@@ -1,0 +1,42 @@
+interface Speaker {
+    method speak words:Text returns:Text
+}
+
+interface Named {
+    method name returns:Text
+}
+
+interface Greeter extends Named {
+    method greet words:Text returns:Text
+}
+
+class Animal {
+    field name Text
+    constructor name:Text {
+        set self.name name
+    }
+    method name returns:Text {
+        return self.name
+    }
+}
+
+class Dog extends Animal implements Greeter, Speaker {
+    field age Int
+    constructor name:Text age:Int {
+        set self.name name
+        set self.age age
+    }
+    method speak words:Text returns:Text {
+        return words + "!"
+    }
+    method greet words:Text returns:Text {
+        return self.name + ":" + words
+    }
+}
+
+function main {
+    let d Dog "Duo" 42
+    echo "name:" (d.name)
+    echo "speak:" (d.speak "woof")
+    echo "greet:" (d.greet "hi")
+}

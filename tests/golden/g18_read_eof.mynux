@@ -1,0 +1,8 @@
+function main {
+    let r read line
+    echo "read-status:" $?
+    echo "value-len:" (collections.len $line)
+    let x 1
+    let y x + 2
+    echo "y:" $y
+}

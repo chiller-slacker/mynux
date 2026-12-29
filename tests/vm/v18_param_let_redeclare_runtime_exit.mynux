@@ -1,0 +1,8 @@
+function f n:Int {
+    let n 2
+    return n
+}
+
+function main {
+    echo (f 1)
+}

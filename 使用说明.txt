@@ -1,0 +1,111 @@
+Mynux 0.3：把 Linux 命令直接写进代码里的小语言
+================================================
+
+Mynux 是什么
+------------
+平时写脚本，用 bash 命令顺手，可逻辑一多就难写；换 Python、Java 吧，逻辑好写了，
+想跑一句 ls | grep 又得另起进程拼字符串。
+
+Mynux 两头都不将就：Linux 命令照原样写在程序里，管道、重定向、通配符都能用；
+外面再用 let、if、while、function、class 这些正常语言的东西组织。
+它自己解析、自己跑源码，不是把代码翻译成 bash。
+
+
+仓库里有什么
+------------
+  crates/           源码，Rust 写的，12 个 crate
+  examples/         例子，从 hello 到类、异常、管道
+  tests/            固定测试用例
+  app/              一个小示范工程
+  benchmarks/       跑分用的输入和脚本
+  independent-tests/ 另外生成的测试用例和生成脚本
+  docs/             使用指南（只有这一份文档，注意版本说明见下）
+  build-windows.ps1 / build-linux.sh   构建脚本
+
+
+怎么用起来
+----------
+想直接用，不想折腾编译：
+  打开仓库页面右边的 Releases，下对应系统的包
+    Windows         Mynux-0.3-Windows.zip
+    Linux（x86_64） Mynux-0.3-Linux.tar.gz
+  解压时整个目录一起解，别只拿一个 exe，随包的 bin\posix 命令目录要跟着，然后：
+
+  Windows：
+    .\mynux.cmd --version
+    .\mynux.cmd run examples\hello.mynux
+
+  Linux：
+    ./mynux --version
+    ./mynux run examples/hello.mynux
+
+发布包里原来夹带的教程、设计文档都拿掉了，包本身还是那套能直接跑的成品，只是少了那些 md/docx。
+
+想从源码编也行，需要装 Rust：
+  Windows：.\build-windows.ps1
+  Linux：  sh ./build-linux.sh
+  脚本会查格式、跑单测、编 release，再跑一遍集成测试。
+  注意仓库里只有源码，没带 bin\posix 那些外部命令的二进制。要跑带 ls、grep 这类
+  命令的例子或集成测试，还是用 Releases 的包省事。
+
+
+写第一个程序
+------------
+新建 hello.mynux：
+
+  function main {
+      echo "Hello, Mynux!"
+  }
+
+然后：
+
+  mynux check hello.mynux     先查语法
+  mynux run hello.mynux       跑
+
+命令和表达式看着像，规则不一样：
+  echo $x           命令里取变量要带 $
+  let y x + 1       表达式里直接写名字
+  let n add 3 4     函数调用也是空格隔开，不加括号和逗号
+
+管道重定向随便用：
+  ls -la | grep ".rs" | wc -l
+
+两个后端：
+  mynux run   完整的树遍历解释器，什么都能跑，平时就用它
+  mynux vm    字节码 VM，只管纯语言那一块（容器、类、try/catch 等），
+              调外部命令、import 模块的程序归 run 管
+
+
+关于 docs 里那份使用指南
+------------------------
+仓库里只放了一份使用类文档：《Mynux 语言用户与 AI 使用指南》。
+它文件头上标的配套版本是 0.4.0，比仓库里的 0.3 新半步：
+讲语法、标准库、命令写法那部分和 0.3 对得上；
+但里面提到的 mynux native 命令、tests/native 目录是 0.4 才有的，0.3 没有，
+0.3 的命令就是 run / vm / check / repl / commands / which / help / test。
+其余设计文档、开发文档、教程一律没往仓库里放。
+
+
+出问题先看这几条
+----------------
+Windows 报 mkdir、sh、sleep 找不到
+  多半是没用 mynux.cmd 起，或者解压时漏了 bin\posix。
+  整个目录一起解压，并且用 .\mynux.cmd，别直接双击 mynux.exe。
+
+echo $x 输出是空的
+  看看 x 前面有没有 let 过、名字拼错没有。顺带一提，echo x 只会打出字母 x。
+
+mynux check 过了，跑起来还报错
+  check 只查词法、语法和名字，不是完整类型检查，运行时才出的错它看不出来。
+
+命令找不到
+  外部命令要在 PATH 里，或者写全路径。强制走外部命令写 command ls；
+  要整段 shell 语法就写 shell "..."。
+
+性能
+  run 是解释器，vm 快一些但只支持子集，别拿它当编译型语言比速度。
+
+
+许可
+----
+MIT，见 LICENSE。

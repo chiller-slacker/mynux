@@ -1,0 +1,58 @@
+function fib n:Int returns:Int {
+    if n < 2 {
+        return n
+    }
+    let a fib (n - 1)
+    let b fib (n - 2)
+    return a + b
+}
+
+function classify n:Int returns:Text {
+    match n {
+        case 0 {
+            return "zero"
+        }
+        case 1 {
+            return "one"
+        }
+        default {
+            return "many"
+        }
+    }
+}
+
+function main {
+    echo "fib:" (fib 10)
+
+    let count 0
+    while count < 3 {
+        echo "while:" $count
+        set count count + 1
+    }
+
+    if count == 3 {
+        echo "branch: done"
+    } else {
+        echo "branch: not yet"
+    }
+
+    let sum 0
+    let items collections.list 1 2 3 4
+    for x in items {
+        if x == 2 {
+            continue
+        }
+        if x == 4 {
+            break
+        }
+        set sum sum + x
+    }
+    echo "for-sum:" $sum
+
+    echo "arith:" (2 + 3 * 4 - 10 / 2)
+    echo "mod:" (17 % 5)
+    echo "neg:" (-3 + 5)
+    echo "match:" (classify 0) (classify 1) (classify 9)
+    echo "bool:" (true and false) "or:" (false or true) "not:" (not true)
+    echo "cmp:" (3 < 5 and 5 <= 5)
+}

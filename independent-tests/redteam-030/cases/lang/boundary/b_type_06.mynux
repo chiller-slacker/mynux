@@ -1,0 +1,5 @@
+function main {
+    if 5 {
+        echo a
+    }
+}

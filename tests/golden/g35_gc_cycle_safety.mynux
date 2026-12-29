@@ -1,0 +1,17 @@
+import std.json
+
+function main {
+    let a collections.list 1
+    collections.push $a $a
+    echo "list:" $a
+    let b collections.list 1
+    collections.push $b $b
+    if a == b {
+        echo "cycles-equal"
+    }
+    try {
+        json.stringify $a
+    } catch e {
+        echo "json-cycle-caught"
+    }
+}

@@ -1,0 +1,1 @@
+ZZ_MYNUX_W=world printf '<%s>\n' hello$ZZ_MYNUX_W pre$ZZ_MYNUX_Wpost

@@ -1,0 +1,11 @@
+function main {
+    let job process.spawn sleep 0.4
+    echo "before:" $job.status
+    let code job.wait
+    echo "after:" $job.status $code
+    sleep 0.4 &
+    let j2 last_job
+    echo "bg-status:" $j2.status
+    let c2 j2.wait
+    echo "bg-after:" $j2.status $c2
+}

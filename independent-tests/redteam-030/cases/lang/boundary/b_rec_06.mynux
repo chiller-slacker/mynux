@@ -1,0 +1,9 @@
+function outer n:Int {
+    function inner x:Int returns:Int {
+        return x + 1
+    }
+    echo (inner n)
+}
+function main {
+    outer 7
+}

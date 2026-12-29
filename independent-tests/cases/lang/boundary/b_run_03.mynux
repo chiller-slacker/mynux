@@ -1,0 +1,9 @@
+function classify n:Int returns:Text {
+    match n {
+        case 1 { return "one" }
+        default { return "other" }
+    }
+}
+function main {
+    echo (classify 9)
+}

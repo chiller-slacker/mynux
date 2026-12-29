@@ -1,0 +1,3 @@
+function main {
+    echo (collections.unique 5)
+}

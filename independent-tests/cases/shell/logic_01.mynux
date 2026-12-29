@@ -1,0 +1,1 @@
+true && printf '%s\n' yes

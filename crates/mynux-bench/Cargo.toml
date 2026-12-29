@@ -1,0 +1,17 @@
+[package]
+name = "mynux-bench"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "mynux-bench"
+path = "src/main.rs"
+
+[[bin]]
+name = "mynux-perf"
+path = "src/bin/perf.rs"
+
+[dependencies]
+mynux-parser = { workspace = true }
+mynux-runtime = { workspace = true }
+mynux-vm = { workspace = true }

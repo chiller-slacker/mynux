@@ -1,0 +1,7 @@
+function main {
+    let x 11 * 49
+    let flag 11 < 49
+    let y 11 % 49
+    echo "v:" $x "mod:" $y "cmp:" $flag
+    echo "bool:" (true and false or true) "not:" (not false)
+}

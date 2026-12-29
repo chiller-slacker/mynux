@@ -1,0 +1,1 @@
+ZZ_PROBE=abc env | grep '^ZZ_PROBE='; printf 'outer:[%s]\n' "$ZZ_PROBE"

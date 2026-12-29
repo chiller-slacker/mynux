@@ -1,0 +1,29 @@
+module app.main
+
+import std.text
+import std.json
+import std.fs
+import app.utils
+
+pub function main {
+    let doubled utils.double 21
+    echo "double:" $doubled
+
+    let point utils.Point 3 4
+    echo "point:" (point.sum)
+    echo "moved:" (point.add 1 1)
+
+    let trimmed std.text.trim "  hello  "
+    echo "trimmed:" $trimmed
+
+    let data json.parse "{\"name\": \"Mynux\", \"tags\": [\"linux\", \"command\"]}"
+    echo "json-name:" $data.name
+    echo "json-back:" (json.stringify $data)
+
+    let content "line1\nline2\n"
+    fs.write_file "tests/.tmp_app_main.txt" $content
+    let back fs.read_file "tests/.tmp_app_main.txt"
+    let lines back.lines
+    echo "lines:" (collections.len $lines)
+    fs.remove "tests/.tmp_app_main.txt"
+}

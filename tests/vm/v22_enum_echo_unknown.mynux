@@ -1,0 +1,11 @@
+enum Color { Red Green Blue }
+
+function main {
+    echo Color.Red
+    echo foo.bar
+    try {
+        echo Color.Missing
+    } catch e {
+        echo "unknown-variant-caught"
+    }
+}

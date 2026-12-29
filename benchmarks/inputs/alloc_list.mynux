@@ -1,0 +1,13 @@
+import std.collections
+
+function main {
+    let items (collections.list)
+    let i 0
+    let n 2000
+    while i < n {
+        collections.push $items $i
+        set i i + 1
+    }
+    echo "len:" (collections.len $items)
+    return 0
+}

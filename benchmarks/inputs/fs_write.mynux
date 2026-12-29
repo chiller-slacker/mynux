@@ -1,0 +1,8 @@
+import std.fs
+
+# 运行时由 bench 把 __BENCH_FILE__ 替换为 Mynux 专有临时目录下的绝对路径；
+# 载荷固定 64 KiB（'x' 重复），写入后由 fs_read.mynux 读取同一文件。
+function main {
+    fs.write_file "__BENCH_FILE__" "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    return 0
+}

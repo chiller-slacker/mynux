@@ -1,0 +1,7 @@
+function typed n:Int returns:Int {
+    return n
+}
+function main {
+    let v typed "bad"
+    echo $v
+}

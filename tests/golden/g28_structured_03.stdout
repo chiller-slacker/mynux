@@ -1,0 +1,11 @@
+age: 7
+name: 豆豆
+speak: 你好!
+base: 豆豆
+enum: Color.Red true false
+match:red
+key: b
+key: a
+char: A
+char: 中
+char: 🙂

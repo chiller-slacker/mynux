@@ -1,0 +1,16 @@
+function main {
+    mkdir -p tests/.tmp_gold_redir
+    printf "one\ntwo\n" > tests/.tmp_gold_redir/out.txt
+    printf "three\n" >> tests/.tmp_gold_redir/out.txt
+    cat < tests/.tmp_gold_redir/out.txt | grep "t" | wc -l
+    sh -c "printf 'ERR\n' >&2" 2> tests/.tmp_gold_redir/err.txt
+    cat tests/.tmp_gold_redir/err.txt
+    cat tests/.tmp_gold_redir/no_such_file 2> tests/.tmp_gold_redir/err2.txt
+    echo "status:" $?
+    wc -l < tests/.tmp_gold_redir/err2.txt
+    sh -c "printf 'BOTH\n'; printf 'E2\n' >&2" > tests/.tmp_gold_redir/both.txt 2>&1
+    wc -l < tests/.tmp_gold_redir/both.txt
+    sh -c "printf 'E3\n' >&2; printf 'OUT\n'" 2>&1 > tests/.tmp_gold_redir/split.txt
+    wc -l < tests/.tmp_gold_redir/split.txt
+    rm -rf tests/.tmp_gold_redir
+}

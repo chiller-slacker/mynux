@@ -1,0 +1,4 @@
+[package]
+name = "mynux-ast"
+version.workspace = true
+edition.workspace = true

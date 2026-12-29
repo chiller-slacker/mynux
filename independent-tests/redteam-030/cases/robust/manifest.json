@@ -1,0 +1,665 @@
+[
+  {
+    "id": "rb_str_01",
+    "category": "unclosed-string",
+    "note": "双引号未闭合",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "unclosed-string"
+    ]
+  },
+  {
+    "id": "rb_str_02",
+    "category": "unclosed-string",
+    "note": "单引号未闭合",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "unclosed-string"
+    ]
+  },
+  {
+    "id": "rb_str_03",
+    "category": "unclosed-string",
+    "note": "顶层未闭合双引号",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "unclosed-string"
+    ]
+  },
+  {
+    "id": "rb_str_04",
+    "category": "unclosed-string",
+    "note": "引号内转义后仍未闭合",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "unclosed-string"
+    ]
+  },
+  {
+    "id": "rb_blk_01",
+    "category": "unclosed-block",
+    "note": "if 块未闭合",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "unclosed-block"
+    ]
+  },
+  {
+    "id": "rb_blk_02",
+    "category": "unclosed-block",
+    "note": "函数体未闭合",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "unclosed-block"
+    ]
+  },
+  {
+    "id": "rb_blk_03",
+    "category": "unclosed-block",
+    "note": "for 块未闭合",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "unclosed-block"
+    ]
+  },
+  {
+    "id": "rb_par_01",
+    "category": "unclosed-paren",
+    "note": "圆括号未闭合",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "unclosed-paren"
+    ]
+  },
+  {
+    "id": "rb_par_02",
+    "category": "unclosed-paren",
+    "note": "缺右括号表达式",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "unclosed-paren"
+    ]
+  },
+  {
+    "id": "rb_brk_01",
+    "category": "unclosed-bracket",
+    "note": "方括号下标形式",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "unclosed-bracket"
+    ]
+  },
+  {
+    "id": "rb_nest_01",
+    "category": "deep-nesting",
+    "note": "25 层嵌套 if 块",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "deep-nesting"
+    ]
+  },
+  {
+    "id": "rb_nest_02",
+    "category": "deep-nesting",
+    "note": "30 层嵌套括号表达式",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "deep-nesting"
+    ]
+  },
+  {
+    "id": "rb_nest_03",
+    "category": "deep-nesting",
+    "note": "200 条顺序语句（非递归）",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "deep-nesting"
+    ]
+  },
+  {
+    "id": "rb_tok_01",
+    "category": "long-token",
+    "note": "5000 字符标识符",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "long-token"
+    ]
+  },
+  {
+    "id": "rb_tok_02",
+    "category": "long-token",
+    "note": "4000 字符字符串",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "long-token"
+    ]
+  },
+  {
+    "id": "rb_tok_03",
+    "category": "long-token",
+    "note": "6000 字符裸词",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "long-token"
+    ]
+  },
+  {
+    "id": "rb_bin_01",
+    "category": "illegal-utf8",
+    "note": "非法 UTF-8 字节序列",
+    "binary": true,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "illegal-utf8"
+    ]
+  },
+  {
+    "id": "rb_bin_02",
+    "category": "illegal-utf8",
+    "note": "源码含 NUL 字节",
+    "binary": true,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "illegal-utf8"
+    ]
+  },
+  {
+    "id": "rb_bin_03",
+    "category": "illegal-utf8",
+    "note": "不完整多字节序列",
+    "binary": true,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "illegal-utf8"
+    ]
+  },
+  {
+    "id": "rb_bin_04",
+    "category": "illegal-utf8",
+    "note": "注释中的非法字节",
+    "binary": true,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "illegal-utf8"
+    ]
+  },
+  {
+    "id": "rb_int_01",
+    "category": "int-literal",
+    "note": "超大整数字面量",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "int-literal"
+    ]
+  },
+  {
+    "id": "rb_int_02",
+    "category": "int-literal",
+    "note": "前导零整数字面量",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "int-literal"
+    ]
+  },
+  {
+    "id": "rb_int_03",
+    "category": "int-literal",
+    "note": "畸形浮点字面量",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "int-literal"
+    ]
+  },
+  {
+    "id": "rb_int_04",
+    "category": "int-literal",
+    "note": "超出 i64 负数字面量",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "int-literal"
+    ]
+  },
+  {
+    "id": "rb_int_05",
+    "category": "int-literal",
+    "note": "指数/十六进制形式",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "int-literal"
+    ]
+  },
+  {
+    "id": "rb_cyc_01",
+    "category": "cyclic-repr-eq",
+    "note": "自环 List repr/eq",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "cyclic-repr-eq"
+    ]
+  },
+  {
+    "id": "rb_cyc_02",
+    "category": "cyclic-repr-eq",
+    "note": "自环 Map repr",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "cyclic-repr-eq"
+    ]
+  },
+  {
+    "id": "rb_cyc_03",
+    "category": "cyclic-repr-eq",
+    "note": "自环 Object repr/eq",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "cyclic-repr-eq"
+    ]
+  },
+  {
+    "id": "rb_cyc_04",
+    "category": "cyclic-repr-eq",
+    "note": "双节点环 repr",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "cyclic-repr-eq"
+    ]
+  },
+  {
+    "id": "rb_cyc_05",
+    "category": "cyclic-repr-eq",
+    "note": "同构环 eq 共归纳",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "cyclic-repr-eq"
+    ]
+  },
+  {
+    "id": "rb_json_01",
+    "category": "json-cycle",
+    "note": "环 List json 序列化",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": false,
+    "tags": [
+      "robust",
+      "json-cycle"
+    ]
+  },
+  {
+    "id": "rb_json_02",
+    "category": "json-cycle",
+    "note": "环 Map json 序列化",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": false,
+    "tags": [
+      "robust",
+      "json-cycle"
+    ]
+  },
+  {
+    "id": "rb_gc_01",
+    "category": "gc-long-loop",
+    "note": "200 个环容器挂在活跃根 roots 上，保留列表输出完整",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "gc-long-loop"
+    ]
+  },
+  {
+    "id": "rb_rec_01",
+    "category": "recursion-depth",
+    "note": "1000 层递归被边界捕获",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "recursion-depth"
+    ]
+  },
+  {
+    "id": "rb_rec_02",
+    "category": "recursion-depth",
+    "note": "无界递归到深度上限",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "recursion-depth"
+    ]
+  },
+  {
+    "id": "rb_lex_01",
+    "category": "comment-cont",
+    "note": "词内 # 与续行",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "comment-cont"
+    ]
+  },
+  {
+    "id": "rb_lex_02",
+    "category": "comment-cont",
+    "note": "行尾续行粘连",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "comment-cont"
+    ]
+  },
+  {
+    "id": "rb_lex_03",
+    "category": "comment-cont",
+    "note": "续行后未闭合字符串",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "comment-cont"
+    ]
+  },
+  {
+    "id": "rb_lex_04",
+    "category": "comment-cont",
+    "note": "多个词内 #",
+    "binary": false,
+    "expect_exit": [
+      0,
+      1,
+      2,
+      127
+    ],
+    "vm_compatible": true,
+    "tags": [
+      "robust",
+      "comment-cont"
+    ]
+  }
+]

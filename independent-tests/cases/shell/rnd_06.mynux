@@ -1,0 +1,1 @@
+printf '<%s>\n' beta beta delta gamma 'x-y'

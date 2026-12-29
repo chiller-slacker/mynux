@@ -1,0 +1,18 @@
+function typed_exit returns:Int {
+    exit 7
+}
+
+function main {
+    echo "a$(exit 0)b"
+    let r run exit 3
+    echo "run:" $r.code
+    try {
+        let x capture exit 4
+        echo $x
+    } catch e {
+        echo "capture:" $e.code
+    }
+    echo "before-typed"
+    typed_exit
+    echo "unreachable"
+}

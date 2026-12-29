@@ -1,0 +1,1 @@
+printf 'line1\nline2\n' > m_redir_f; cat < m_redir_f

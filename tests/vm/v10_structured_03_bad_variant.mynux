@@ -1,0 +1,5 @@
+enum Color { Red Green }
+function main {
+    let x Color.Purple
+    echo $x
+}

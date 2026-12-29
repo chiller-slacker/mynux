@@ -1,0 +1,4 @@
+function main {
+    let bad 1 + "x"
+    echo $bad
+}

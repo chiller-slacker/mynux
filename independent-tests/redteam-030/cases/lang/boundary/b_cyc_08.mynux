@@ -1,0 +1,7 @@
+function main {
+    let a collections.list 1
+    let b collections.list 2
+    collections.push $a $b
+    collections.push $b $a
+    echo "a:" $a "b:" $b "eq:" (a == a)
+}

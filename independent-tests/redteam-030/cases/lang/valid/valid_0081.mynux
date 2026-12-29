@@ -1,0 +1,12 @@
+function main {
+    let m collections.map "k0" 40 "k1" 38 "k2" 17
+    m.set "extra" 99
+    echo "has:" (m.has "k0") "get:" (m.get "k0")
+    echo "len:" (m.len) "keys:" (m.keys) "values:" (m.values)
+    echo "default:" (m.get "missing" 77)
+    let total 0
+    for key in m {
+        set total total + (m.get $key)
+    }
+    echo "map-sum:" $total
+}

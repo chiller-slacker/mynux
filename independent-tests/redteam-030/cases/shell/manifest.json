@@ -1,0 +1,1080 @@
+[
+  {
+    "id": "sh_kw_01",
+    "category": "keyword-fallback",
+    "mode": "exit_only",
+    "note": "type 内建回退，文案不做硬比对",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "keyword-fallback"
+    ]
+  },
+  {
+    "id": "sh_kw_02",
+    "category": "keyword-fallback",
+    "mode": "exit_only",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "keyword-fallback"
+    ]
+  },
+  {
+    "id": "sh_kw_03",
+    "category": "keyword-fallback",
+    "mode": "exit_only",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "keyword-fallback"
+    ]
+  },
+  {
+    "id": "sh_kw_04",
+    "category": "keyword-argv",
+    "mode": "exit_stdout",
+    "note": "关键字作为外部命令参数零改写",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "keyword-argv"
+    ]
+  },
+  {
+    "id": "sh_kw_05",
+    "category": "keyword-argv",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "keyword-argv"
+    ]
+  },
+  {
+    "id": "sh_kw_06",
+    "category": "keyword-fallback",
+    "mode": "exit_stdout",
+    "note": "不完整枚举声明回退为未找到命令 127",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "keyword-fallback"
+    ]
+  },
+  {
+    "id": "sh_kw_07",
+    "category": "keyword-fallback",
+    "mode": "exit_only",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "keyword-fallback"
+    ]
+  },
+  {
+    "id": "sh_q_01",
+    "category": "quotes-argv",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "quotes-argv"
+    ]
+  },
+  {
+    "id": "sh_q_02",
+    "category": "quotes-argv",
+    "mode": "exit_stdout",
+    "note": "空串拼接 / 未定义变量展开为空",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "quotes-argv"
+    ]
+  },
+  {
+    "id": "sh_q_03",
+    "category": "quotes-argv",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "quotes-argv"
+    ]
+  },
+  {
+    "id": "sh_q_04",
+    "category": "quotes-argv",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "quotes-argv"
+    ]
+  },
+  {
+    "id": "sh_q_05",
+    "category": "quotes-argv",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "quotes-argv"
+    ]
+  },
+  {
+    "id": "sh_q_06",
+    "category": "quotes-argv",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "quotes-argv"
+    ]
+  },
+  {
+    "id": "sh_opt_01",
+    "category": "options",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "options"
+    ]
+  },
+  {
+    "id": "sh_opt_02",
+    "category": "options",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "options"
+    ]
+  },
+  {
+    "id": "sh_opt_03",
+    "category": "options",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "options"
+    ]
+  },
+  {
+    "id": "sh_opt_04",
+    "category": "options",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "options"
+    ]
+  },
+  {
+    "id": "sh_opt_05",
+    "category": "options",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "options"
+    ]
+  },
+  {
+    "id": "sh_opt_06",
+    "category": "options",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "options"
+    ]
+  },
+  {
+    "id": "sh_var_01",
+    "category": "variables",
+    "mode": "exit_stdout",
+    "note": "HOME 依平台环境而定，单列 ENV",
+    "env_diff": true,
+    "tags": [
+      "shell",
+      "variables"
+    ]
+  },
+  {
+    "id": "sh_var_02",
+    "category": "variables",
+    "mode": "exit_stdout",
+    "note": "未定义变量展开为空",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "variables"
+    ]
+  },
+  {
+    "id": "sh_var_03",
+    "category": "variables",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "variables"
+    ]
+  },
+  {
+    "id": "sh_var_04",
+    "category": "variables",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "variables"
+    ]
+  },
+  {
+    "id": "sh_var_05",
+    "category": "variables",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "variables"
+    ]
+  },
+  {
+    "id": "sh_var_06",
+    "category": "variables",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "variables"
+    ]
+  },
+  {
+    "id": "sh_glob_01",
+    "category": "glob",
+    "mode": "exit_stdout",
+    "note": "无匹配保留原模式",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "glob"
+    ]
+  },
+  {
+    "id": "sh_glob_02",
+    "category": "glob",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "glob"
+    ]
+  },
+  {
+    "id": "sh_glob_03",
+    "category": "glob",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "glob"
+    ]
+  },
+  {
+    "id": "sh_glob_04",
+    "category": "glob",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "glob"
+    ]
+  },
+  {
+    "id": "sh_pipe_01",
+    "category": "pipe",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "pipe"
+    ]
+  },
+  {
+    "id": "sh_pipe_02",
+    "category": "pipe",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "pipe"
+    ]
+  },
+  {
+    "id": "sh_pipe_03",
+    "category": "pipe",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "pipe"
+    ]
+  },
+  {
+    "id": "sh_pipe_04",
+    "category": "pipe",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "pipe"
+    ]
+  },
+  {
+    "id": "sh_redir_01",
+    "category": "redirect",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "redirect"
+    ]
+  },
+  {
+    "id": "sh_redir_02",
+    "category": "redirect",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "redirect"
+    ]
+  },
+  {
+    "id": "sh_redir_03",
+    "category": "redirect",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "redirect"
+    ]
+  },
+  {
+    "id": "sh_redir_04",
+    "category": "redirect",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "redirect"
+    ]
+  },
+  {
+    "id": "sh_redir_05",
+    "category": "redirect",
+    "mode": "exit_stdout",
+    "note": "2>&1 与 > 顺序语义",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "redirect"
+    ]
+  },
+  {
+    "id": "sh_redir_06",
+    "category": "redirect",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "redirect"
+    ]
+  },
+  {
+    "id": "sh_logic_01",
+    "category": "logic",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "logic"
+    ]
+  },
+  {
+    "id": "sh_logic_02",
+    "category": "logic",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "logic"
+    ]
+  },
+  {
+    "id": "sh_logic_03",
+    "category": "logic",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "logic"
+    ]
+  },
+  {
+    "id": "sh_logic_04",
+    "category": "logic",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "logic"
+    ]
+  },
+  {
+    "id": "sh_logic_05",
+    "category": "logic",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "logic"
+    ]
+  },
+  {
+    "id": "sh_logic_06",
+    "category": "logic",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "logic"
+    ]
+  },
+  {
+    "id": "sh_logic_07",
+    "category": "logic",
+    "mode": "exit_stdout",
+    "note": "空语句分隔",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "logic"
+    ]
+  },
+  {
+    "id": "sh_env_01",
+    "category": "env-prefix",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "env-prefix"
+    ]
+  },
+  {
+    "id": "sh_env_02",
+    "category": "env-prefix",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "env-prefix"
+    ]
+  },
+  {
+    "id": "sh_env_03",
+    "category": "env-prefix",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "env-prefix"
+    ]
+  },
+  {
+    "id": "sh_env_04",
+    "category": "env-prefix",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "env-prefix"
+    ]
+  },
+  {
+    "id": "sh_tf_01",
+    "category": "true-false",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "true-false"
+    ]
+  },
+  {
+    "id": "sh_tf_02",
+    "category": "true-false",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "true-false"
+    ]
+  },
+  {
+    "id": "sh_tf_03",
+    "category": "true-false",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "true-false"
+    ]
+  },
+  {
+    "id": "sh_nf_01",
+    "category": "notfound-127",
+    "mode": "exit_only",
+    "note": "未找到命令退出 127",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "notfound-127"
+    ]
+  },
+  {
+    "id": "sh_nf_02",
+    "category": "notfound-127",
+    "mode": "exit_only",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "notfound-127"
+    ]
+  },
+  {
+    "id": "sh_nf_03",
+    "category": "notfound-127",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "notfound-127"
+    ]
+  },
+  {
+    "id": "sh_nf_04",
+    "category": "notfound-127",
+    "mode": "exit_only",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "notfound-127"
+    ]
+  },
+  {
+    "id": "sh_path_01",
+    "category": "path",
+    "mode": "exit_stdout",
+    "note": "Windows 无 /bin/echo，路径差异单列 ENV",
+    "env_diff": true,
+    "tags": [
+      "shell",
+      "path"
+    ]
+  },
+  {
+    "id": "sh_path_02",
+    "category": "path",
+    "mode": "exit_only",
+    "note": "cwd 不同，路径文案归一化后比对",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "path"
+    ]
+  },
+  {
+    "id": "sh_path_03",
+    "category": "path",
+    "mode": "exit_only",
+    "note": "HOME 展开",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "path"
+    ]
+  },
+  {
+    "id": "sh_path_04",
+    "category": "path",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "path"
+    ]
+  },
+  {
+    "id": "sh_path_05",
+    "category": "path",
+    "mode": "exit_stdout",
+    "note": "",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "path"
+    ]
+  },
+  {
+    "id": "sh_rnd_001",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_002",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_003",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_004",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_005",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_006",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_007",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_008",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_009",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_010",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_011",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_012",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_013",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_014",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_015",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_016",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_017",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_018",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_019",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_020",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_021",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_022",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_023",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_024",
+    "category": "random-argv",
+    "mode": "exit_stdout",
+    "note": "固定种子随机 argv",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-argv"
+    ]
+  },
+  {
+    "id": "sh_rnd_chain_001",
+    "category": "random-chain",
+    "mode": "exit_stdout",
+    "note": "固定种子随机命令链",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-chain"
+    ]
+  },
+  {
+    "id": "sh_rnd_chain_002",
+    "category": "random-chain",
+    "mode": "exit_stdout",
+    "note": "固定种子随机命令链",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-chain"
+    ]
+  },
+  {
+    "id": "sh_rnd_chain_003",
+    "category": "random-chain",
+    "mode": "exit_stdout",
+    "note": "固定种子随机命令链",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-chain"
+    ]
+  },
+  {
+    "id": "sh_rnd_chain_004",
+    "category": "random-chain",
+    "mode": "exit_stdout",
+    "note": "固定种子随机命令链",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-chain"
+    ]
+  },
+  {
+    "id": "sh_rnd_chain_005",
+    "category": "random-chain",
+    "mode": "exit_stdout",
+    "note": "固定种子随机命令链",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-chain"
+    ]
+  },
+  {
+    "id": "sh_rnd_chain_006",
+    "category": "random-chain",
+    "mode": "exit_stdout",
+    "note": "固定种子随机命令链",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-chain"
+    ]
+  },
+  {
+    "id": "sh_rnd_chain_007",
+    "category": "random-chain",
+    "mode": "exit_stdout",
+    "note": "固定种子随机命令链",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-chain"
+    ]
+  },
+  {
+    "id": "sh_rnd_chain_008",
+    "category": "random-chain",
+    "mode": "exit_stdout",
+    "note": "固定种子随机命令链",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-chain"
+    ]
+  },
+  {
+    "id": "sh_rnd_chain_009",
+    "category": "random-chain",
+    "mode": "exit_stdout",
+    "note": "固定种子随机命令链",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-chain"
+    ]
+  },
+  {
+    "id": "sh_rnd_chain_010",
+    "category": "random-chain",
+    "mode": "exit_stdout",
+    "note": "固定种子随机命令链",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-chain"
+    ]
+  },
+  {
+    "id": "sh_rnd_chain_011",
+    "category": "random-chain",
+    "mode": "exit_stdout",
+    "note": "固定种子随机命令链",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-chain"
+    ]
+  },
+  {
+    "id": "sh_rnd_chain_012",
+    "category": "random-chain",
+    "mode": "exit_stdout",
+    "note": "固定种子随机命令链",
+    "env_diff": false,
+    "tags": [
+      "shell",
+      "random-chain"
+    ]
+  }
+]

@@ -1,0 +1,41 @@
+function main {
+    try {
+        throw "boom"
+    } catch e {
+        echo "caught:" $e.message "code:" $e.code
+    }
+
+    try {
+        throw "outer"
+    } catch e {
+        try {
+            throw "inner"
+        } catch e2 {
+            echo "inner:" $e2.message
+        }
+        echo "outer:" $e.message
+    }
+
+    try {
+        let bad 1 + "2"
+        echo $bad
+    } catch e {
+        echo "type-error-caught:" $e.code
+    }
+
+    try {
+        let zero 10 / 0
+        echo $zero
+    } catch e {
+        echo "div-caught"
+    }
+
+    const C 5
+    try {
+        set C 6
+    } catch e {
+        echo "const-caught"
+    }
+
+    echo "after-all"
+}

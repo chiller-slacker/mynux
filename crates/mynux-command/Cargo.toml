@@ -1,0 +1,7 @@
+[package]
+name = "mynux-command"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mynux-resolver = { workspace = true }

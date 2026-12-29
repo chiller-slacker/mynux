@@ -1,0 +1,8 @@
+import std.json
+function main {
+    try {
+        json.parse "{broken"
+    } catch e {
+        echo "json-parse-error"
+    }
+}
