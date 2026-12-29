@@ -1,42 +1,4 @@
-name: attach-release-040
+name: attach-release-040 (done)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/attach-release-040.yml'
-
-permissions:
-  contents: write
-
-jobs:
-  release:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          curl -fsSL --retry 5 --retry-delay 3 --max-time 600 -o dist/Mynux-0.4.0-Windows.zip "https://filebin.net/mynux040rls6t/Mynux-0.4.0-Windows.zip"
-          curl -fsSL --retry 5 --retry-delay 3 --max-time 600 -o dist/Mynux-0.4.0-Linux.tar.gz "https://filebin.net/mynux040rls6t/Mynux-0.4.0-Linux.tar.gz"
-          printf '%s  %s\n' '2c763a45aaf88a8894cfd4238d451ae05ba5be05d22af8bb7eafded87da9981d' 'Mynux-0.4.0-Windows.zip' '586a326c65b319f4d78ac409a2bc0378ea43062f7ab961170a86ad96f1156bab' 'Mynux-0.4.0-Linux.tar.gz' > dist/SHA256SUMS.txt
-          cd dist && sha256sum -c SHA256SUMS.txt
-      - name: Create release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          cat > notes.md <<'EOF'
-          Mynux 0.4.0 发布包
-
-          - Mynux-0.4.0-Windows.zip：Windows x64，完整解压后运行 .\mynux.cmd（自带 bin\posix 命令集与 mynux.exe / mynuxc.exe）
-          - Mynux-0.4.0-Linux.tar.gz：Linux x86_64，解压后 ./mynux（包内附 installer/linux/install.sh 与 uninstall.sh）
-          - SHA256SUMS.txt：上面两个包的 SHA-256
-
-          0.4 的主要变化：新增 mynux native 后端（Cranelift JIT，可证明的纯计算子集，不支持时回退 run，--explain 查看命中/回退）；vm 新增 --max-steps 步数上限；标准库增至 8 个模块（新增 math、time、random）；workspace 增至 13 个 crate（新增 mynux-native）；新增 installer 安装脚本与 package-release.py 打包脚本。
-
-          发布包已去掉项目文档（docs、各报告等 md/docx 与包内 README.txt），只保留可运行成品、源码与测试数据；源码和使用指南见仓库文件。
-          EOF
-          gh release create v0.4.0 dist/Mynux-0.4.0-Windows.zip dist/Mynux-0.4.0-Linux.tar.gz dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target main --title "Mynux 0.4.0" --notes-file notes.md
+  workflow_dispatch:
