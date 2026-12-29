@@ -1,0 +1,29 @@
+from_int: 42
+from_int_neg: -17
+from_float: 2.5
+from_bool_t: true
+from_bool_f: false
+sort-nums: [1, 1, 2, 3, 4, 5, 6, 9]
+nums-unchanged: [3, 1, 4, 1, 5, 9, 2, 6]
+sort-words: ["apple", "apple", "banana", "cherry"]
+words-unchanged: ["banana", "apple", "cherry", "apple"]
+reverse: [6, 2, 9, 5, 1, 4, 1, 3]
+slice: [4, 1, 5]
+slice-all: [3, 1, 4, 1, 5, 9, 2, 6]
+slice-empty: []
+abs-int: 12
+abs-pos: 12
+abs-float: 3.5
+max-int: 9
+min-int: 3
+max-float: 2.5
+sqrt-16: 4.0
+sqrt-quarter: 0.5
+floor-3.7: 3
+floor-neg: -4
+floor-int: 7
+err-from_int: TypeError: text.from_int 需要 Int，实际为 Float
+err-sort-mixed: TypeError: collections.sort 列表元素类型不一致：Int 与 Text，只能对同类型 Int 或 Text 排序
+err-sort-bool: TypeError: collections.sort 不支持元素类型 Bool，仅支持 Int 或 Text
+err-sqrt-neg: math.sqrt 参数为负数 -4，实数平方根不存在
+err-slice: collections.slice 切片范围 [3, 99) 越界（列表长度 8）

@@ -23,6 +23,11 @@ $hostTarget = $hostLine.Substring(6).Trim()
 $targetBin = Join-Path $sysroot "lib\rustlib\$hostTarget\bin"
 $selfContained = Join-Path $targetBin 'self-contained'
 $env:PATH = "$rustcBin;$targetBin;$selfContained;$root\bin\posix;$root;$env:PATH"
+# Cranelift/windows-sys 在 GNU target 下需要完整的 dlltool/as。
+$mingwBin = 'D:\Program Files\Dev-Cpp\MinGW64\bin'
+if (Test-Path "$mingwBin\as.exe") {
+    $env:PATH = "$mingwBin;$env:PATH"
+}
 
 Write-Host "rustc: $(& $rustc.Source --version)"
 Write-Host "cargo: $(& $cargo.Source --version)"

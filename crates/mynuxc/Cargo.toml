@@ -15,4 +15,5 @@ mynux-resolver = { workspace = true }
 mynux-command = { workspace = true }
 mynux-runtime = { workspace = true }
 mynux-vm = { workspace = true }
+mynux-native = { workspace = true }
 mynux-tests = { workspace = true }

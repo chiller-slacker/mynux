@@ -504,6 +504,119 @@ pub mod json {
     }
 }
 
+pub mod math {
+    /// Absolute value for i64, preserving the existing wrapping integer
+    /// contract: `i64::MIN` stays `i64::MIN` (`wrapping_abs`), no panic.
+    pub fn abs_int(x: i64) -> i64 {
+        x.wrapping_abs()
+    }
+
+    pub fn abs_float(x: f64) -> f64 {
+        x.abs()
+    }
+
+    pub fn max_int(a: i64, b: i64) -> i64 {
+        a.max(b)
+    }
+
+    pub fn min_int(a: i64, b: i64) -> i64 {
+        a.min(b)
+    }
+
+    pub fn max_float(a: f64, b: f64) -> f64 {
+        a.max(b)
+    }
+
+    pub fn min_float(a: f64, b: f64) -> f64 {
+        a.min(b)
+    }
+
+    /// Square root. Callers must reject negatives before calling this.
+    pub fn sqrt(x: f64) -> f64 {
+        x.sqrt()
+    }
+
+    /// Floor a float to i64. Returns an error when the value is NaN,
+    /// infinite, or outside the i64 representable range.
+    ///
+    /// Lower edge: `-2^63` (`i64::MIN`) is accepted. Upper edge: any value
+    /// that rounds to `2^63` (`i64::MAX as f64`, i.e. just above i64::MAX)
+    /// is rejected, since it cannot saturate down to i64::MAX.
+    pub fn floor_int(x: f64) -> Result<i64, String> {
+        let f = x.floor();
+        if !f.is_finite() || f < i64::MIN as f64 || f >= i64::MAX as f64 {
+            return Err(format!("floor 结果 {} 超出 i64 表示范围", x));
+        }
+        Ok(f as i64)
+    }
+}
+
+/// Deterministic non-cryptographic PRNG (SplitMix64).
+///
+/// This is intentionally NOT a CSPRNG: seeded values produce a repeatable
+/// sequence, but the stream must never be used as a secret.
+pub mod random {
+    /// Internal PRNG state. Cheap to store on the runtime; holds no GC edge.
+    #[derive(Clone, Debug)]
+    pub struct Rng {
+        state: u64,
+    }
+
+    /// Fixed seed used when `random.seed` has not been called yet, so an
+    /// unseeded program still produces a deterministic sequence.
+    pub const DEFAULT_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+
+    impl Rng {
+        pub fn new(seed: u64) -> Self {
+            Self { state: seed }
+        }
+
+        /// Reset the state from an i64 seed (the i64 is reinterpreted as u64).
+        pub fn seed(&mut self, seed: i64) {
+            self.state = seed as u64;
+        }
+
+        pub fn next_u64(&mut self) -> u64 {
+            self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        /// Uniform value in the inclusive range `[min, max]`.
+        ///
+        /// Callers must ensure `min <= max`. The span may cover the full i64
+        /// range (length 2^64), so the interval length is computed in
+        /// i128/u128.
+        ///
+        /// Uses rejection sampling to eliminate the modulo bias of a plain
+        /// `next_u64() % span`: values falling in the incomplete trailing
+        /// bucket are discarded and resampled, so every outcome in the
+        /// range has equal probability. The stream stays deterministic for a
+        /// fixed seed (rejected draws are simply skipped).
+        pub fn next_i64(&mut self, min: i64, max: i64) -> i64 {
+            let span = (max as i128) - (min as i128) + 1;
+            let offset: u128 = if span <= 1 {
+                0
+            } else if span == 1 << 64 {
+                // Full i64 range: the entire u64 output maps directly.
+                self.next_u64() as u128
+            } else {
+                let span_u64 = span as u64; // < 2^64
+                let limit = u64::MAX - (u64::MAX % span_u64);
+                loop {
+                    let r = self.next_u64();
+                    if r < limit {
+                        break (r % span_u64) as u128;
+                    }
+                }
+            };
+            (min as i128 + offset as i128) as i64
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,5 +634,72 @@ mod tests {
         assert_eq!(text::lines("a\r\nb\n"), vec!["a", "b"]);
         assert_eq!(text::split("a,b", ","), vec!["a", "b"]);
         assert_eq!(text::join(&["a".into(), "b".into()], "-"), "a-b");
+    }
+
+    #[test]
+    fn math_int_abs_keeps_wrapping_min() {
+        assert_eq!(math::abs_int(17), 17);
+        assert_eq!(math::abs_int(-17), 17);
+        // i64::MIN keeps wrapping semantics: abs(MIN) == MIN, no panic.
+        assert_eq!(math::abs_int(i64::MIN), i64::MIN);
+        assert_eq!(math::max_int(3, 9), 9);
+        assert_eq!(math::min_int(3, 9), 3);
+    }
+
+    #[test]
+    fn math_floor_rejects_out_of_range() {
+        assert_eq!(math::floor_int(3.7), Ok(3));
+        assert_eq!(math::floor_int(-3.2), Ok(-4));
+        assert!(math::floor_int(f64::INFINITY).is_err());
+        assert!(math::floor_int(f64::NAN).is_err());
+        assert!(math::floor_int(1e30).is_err());
+    }
+
+    #[test]
+    fn math_floor_i64_boundaries() {
+        // Lower edge: -2^63 is representable and accepted.
+        assert_eq!(math::floor_int(i64::MIN as f64), Ok(i64::MIN));
+        assert_eq!(math::floor_int((-2.0_f64).powi(63)), Ok(i64::MIN));
+        // Upper edge: 2^63 is just past i64::MAX and must be rejected,
+        // not saturated to i64::MAX.
+        assert!(math::floor_int(i64::MAX as f64).is_err());
+        assert!(math::floor_int(2.0_f64.powi(63)).is_err());
+    }
+
+    #[test]
+    fn random_same_seed_is_reproducible() {
+        let mut a = random::Rng::new(42);
+        let mut b = random::Rng::new(42);
+        for _ in 0..100 {
+            assert_eq!(a.next_i64(-100, 100), b.next_i64(-100, 100));
+        }
+    }
+
+    #[test]
+    fn rand_int_stays_in_inclusive_range() {
+        let mut rng = random::Rng::new(7);
+        for _ in 0..200 {
+            let v = rng.next_i64(5, 8);
+            assert!((5..=8).contains(&v));
+        }
+        // Single-point interval returns exactly the point.
+        assert_eq!(random::Rng::new(1).next_i64(123, 123), 123);
+    }
+
+    #[test]
+    fn rand_int_full_i64_range_does_not_panic_and_is_reproducible() {
+        let mut a = random::Rng::new(20240624);
+        let mut b = random::Rng::new(20240624);
+        for _ in 0..200 {
+            let va = a.next_i64(i64::MIN, i64::MAX);
+            let vb = b.next_i64(i64::MIN, i64::MAX);
+            assert_eq!(va, vb);
+        }
+        // A narrow full-width interval still maps correctly.
+        let mut c = random::Rng::new(9);
+        for _ in 0..50 {
+            let v = c.next_i64(i64::MIN, i64::MIN);
+            assert_eq!(v, i64::MIN);
+        }
     }
 }

@@ -1,0 +1,14 @@
+function risky n:Int returns:Int {
+    if n < 0 {
+        throw "neg"
+    }
+    return n * 2
+}
+
+function main {
+    try {
+        echo (risky -1)
+    } catch e {
+        echo "caught"
+    }
+}

@@ -416,7 +416,7 @@ fn exec_stmt(rt: &mut Runtime, stmt: &Stmt, env: &Env) -> Result<Flow, RuntimeEr
 fn native_zero_arg_callable(module: &str, name: &str) -> bool {
     matches!(
         (module, name),
-        ("fs", "cwd") | ("collections", "list") | ("collections", "map")
+        ("fs", "cwd") | ("collections", "list") | ("collections", "map") | ("time", "now_ms")
     )
 }
 
@@ -495,7 +495,7 @@ impl Runtime {
                 Literal::Float(f) => Value::Float(*f),
                 Literal::Text(s) => Value::text(s.clone()),
             }),
-            Expr::Var(name, span) => {
+            Expr::Var(name, _span) => {
                 if let Some(v) = env_get(env, name) {
                     return Ok(v);
                 }
@@ -508,19 +508,20 @@ impl Runtime {
                         None => Value::Null,
                     });
                 }
-                Err(RuntimeError::new(format!(
-                    "{}:{}: 未定义变量 '{}'",
-                    span.line, span.col, name
-                )))
+                // The location is recorded on the structured diagnostic and
+                // printed once by the renderer; do not embed another
+                // `line:col:` prefix in the catch-visible message.
+                Err(RuntimeError::new(format!("未定义变量 '{}'", name)))
             }
             Expr::Member(base, member, span) => {
                 let recv = self.eval_expr(base, env)?;
                 match self.auto_member(&recv, member, env) {
                     Ok(v) => Ok(v),
                     Err(mut e) => {
-                        // Keep the inner diagnostic (span, stack) and only prepend
-                        // the enclosing location to the message.
-                        e.message = format!("{}:{}: {}", span.line, span.col, e.message);
+                        // Keep the inner diagnostic's more precise span and
+                        // stack; the enclosing location is attached through
+                        // `note_location` only when the inner error has none.
+                        e.note_location(Some(*span), self.current_file.clone());
                         Err(e)
                     }
                 }

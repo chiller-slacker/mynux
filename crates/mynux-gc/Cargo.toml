@@ -1,6 +1,6 @@
 [package]
 name = "mynux-gc"
-version = "0.3.0"
+version.workspace = true
 edition = "2021"
 
 description = "Thread-local weak-allocation registry and mark/sweep cycle collector for Mynux"

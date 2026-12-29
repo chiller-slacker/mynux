@@ -1,0 +1,11 @@
+function main {
+    echo "zero-minus-one:" (0 - 1)
+    echo "sub:" (5 - 10)
+    echo "mod-pos:" (17 % 5)
+    echo "mod-neg:" (-17 % 5)
+    echo "mul:" (7 * 8)
+    echo "div:" (100 / 7)
+    echo "lt-neg:" (-1 < 0)
+    echo "gt-neg:" (-3 > -5)
+    echo "eq:" (0 == 0)
+}

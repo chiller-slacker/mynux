@@ -25,11 +25,11 @@ fn real_main() -> i32 {
     match args[0].as_str() {
         "--version" | "-V" | "version" => {
             println!(
-                "mynux {} (Mynux 0.3 command-first language; Rust tree-walk interpreter + bytecode VM + cycle GC)",
+                "mynux {} (Mynux 0.4 command-first language; Rust tree-walk interpreter + bytecode VM + Cranelift native + cycle GC)",
                 VERSION
             );
             println!(
-                "build: workspace crates 12; target: {}",
+                "build: workspace crates 13; target: {}",
                 std::env::consts::OS
             );
             0
@@ -59,24 +59,19 @@ fn real_main() -> i32 {
         "repl" => cmd_repl(),
         "commands" => cmd_commands(args.get(1).map(|s| Path::new(s))),
         "which" => cmd_which(&args[1..]),
-        "test" => cmd_test(args.get(1).map(|s| Path::new(s))),
-        "vm" => {
-            if args.len() < 2 {
-                eprintln!("mynux: vm 需要一个 .mynux 文件");
-                return 2;
-            }
-            cmd_vm(Path::new(&args[1]))
-        }
+        "test" => cmd_test(&args[1..]),
+        "vm" => cmd_vm(&args[1..]),
+        "native" => cmd_native(&args[1..]),
         other => {
             eprintln!("mynux: 未知子命令 '{}'", other);
-            eprintln!("可用：run、check、repl、commands、which、help、test、--version");
+            eprintln!("可用：run、check、repl、commands、which、help、test、vm、native、--version");
             2
         }
     }
 }
 
 fn print_usage() {
-    println!("Mynux 0.3 —— 以 Linux 命令为源语法的命令式语言");
+    println!("Mynux 0.4 —— 以 Linux 命令为源语法的命令式语言");
     println!();
     println!("用法：");
     println!("  mynux run <file.mynux>          执行源文件（自动调用入口 main）");
@@ -84,9 +79,12 @@ fn print_usage() {
     println!("  mynux repl                      交互式会话（共享变量、cwd、环境变量）");
     println!("  mynux commands [file.mynux]     列出关键字、内建、用户符号与 PATH 外部命令");
     println!("  mynux which [--file f] <name>   显示命令名解析结果");
-    println!("  mynux help [name]               内建帮助；外部命令调用 --help / man");
-    println!("  mynux test [tests_dir]          运行 golden 测试与 Linux 回归对照");
-    println!("  mynux vm <file.mynux>           用字节码 VM 执行纯语言子集（阶段 4 部分范围）");
+    println!("  mynux help [name]               内建/关键字/CLI 命令帮助；标准库模块见附录 C");
+    println!("  mynux test [tests_dir]          运行 golden、vm、native 与 Linux 回归对照");
+    println!("  mynux vm [--max-steps N] <file.mynux>");
+    println!("                                  用字节码 VM 执行纯语言子集；--max-steps 设置步数上限（默认 1000 万）");
+    println!("  mynux native [--explain] <file.mynux>");
+    println!("                                  字节码经 Cranelift JIT 执行可证明纯计算子集；不支持时回退 run；--explain 输出命中/回退说明");
     println!("  mynux --version                 打印版本与构建信息");
 }
 
@@ -229,7 +227,7 @@ fn cmd_repl() -> i32 {
     let env_root = new_env(None);
     let stdin = io::stdin();
     let mut buffer = String::new();
-    println!("Mynux 0.3 REPL —— 输入 :quit 或 Ctrl-D 退出；exit N 退出程序");
+    println!("Mynux 0.4 REPL —— 输入 :quit 或 Ctrl-D 退出；exit N 退出程序");
     loop {
         let prompt = if buffer.is_empty() {
             "mynux> "
@@ -454,6 +452,18 @@ fn cmd_which(args: &[String]) -> i32 {
     }
 }
 
+/// 标准库模块名（与运行时 `stdmod` 对齐）；`help <模块>` 给出附录 C 指引。
+const STD_MODULES: &[&str] = &[
+    "fs",
+    "text",
+    "collections",
+    "json",
+    "process",
+    "math",
+    "time",
+    "random",
+];
+
 fn cmd_help(name: Option<&str>) -> i32 {
     let name = match name {
         None => {
@@ -462,6 +472,11 @@ fn cmd_help(name: Option<&str>) -> i32 {
         }
         Some(n) => n,
     };
+    if let Some(text) = cli_command_help(name) {
+        println!("{} —— Mynux CLI 命令", name);
+        println!("{}", text);
+        return 0;
+    }
     if let Some(text) = builtin_help(name) {
         println!("{} —— Mynux 内建命令", name);
         println!("{}", text);
@@ -471,6 +486,14 @@ fn cmd_help(name: Option<&str>) -> i32 {
         println!("{} —— Mynux 关键字", name);
         println!("{}", text);
         return 0;
+    }
+    if STD_MODULES.contains(&name) {
+        eprintln!(
+            "mynux: '{}' 是标准库模块（可用：{}）；标准库模块请查附录 C，本命令仅提供内建命令/关键字帮助",
+            name,
+            STD_MODULES.join("、")
+        );
+        return 1;
     }
     let index = PathIndex::from_env();
     if let Some(path) = index.find_external(name) {
@@ -496,8 +519,27 @@ fn cmd_help(name: Option<&str>) -> i32 {
         );
         1
     } else {
-        eprintln!("mynux: 未找到命令 '{}'", name);
+        eprintln!(
+            "mynux: 未找到命令、内建或关键字 '{}'；若是标准库模块请查附录 C，外部命令可用 mynux which {} 检查",
+            name, name
+        );
         1
+    }
+}
+
+/// 内置 CLI 子命令帮助；与 `print_usage` 中的命令表保持一致。
+fn cli_command_help(name: &str) -> Option<&'static str> {
+    match name {
+        "run" => Some("mynux run <file.mynux>\n  执行源文件（自动调用入口 main）；程序 exit N 透传为退出码。"),
+        "check" => Some("mynux check <file.mynux>\n  只做词法/语法/名字检查，不执行；检查通过退出码 0。"),
+        "repl" => Some("mynux repl\n  交互式会话：共享变量、cwd 与环境变量；:quit 或 Ctrl-D 退出。"),
+        "commands" => Some("mynux commands [file.mynux]\n  列出关键字、内建、用户符号以及 PATH 上的外部命令。"),
+        "which" => Some("mynux which [--file f] <name>\n  显示名字解析结果：关键字 / 内建 / 用户函数 / 外部命令。"),
+        "help" => Some("mynux help [name]\n  查看内建命令、关键字或本 CLI 子命令帮助；标准库模块请查附录 C。"),
+        "test" => Some("mynux test [tests_dir]\n  运行 golden、vm、native 与 Linux 回归对照固定集成测试。\n  全部通过退出码 0；存在失败，或一项测试都未执行时退出码非零。"),
+        "vm" => Some("mynux vm [--max-steps N] <file.mynux>\n  用字节码 VM 执行纯语言子集。\n  --max-steps N：设置单次执行步数上限，默认 1000 万；N 必须为正整数，缺失或非法时退出码 2。"),
+        "native" => Some("mynux native [--explain] <file.mynux>\n  字节码经 Cranelift JIT 执行可证明纯计算子集；子集外程序回退 run。\n  --explain：在 stderr 说明命中 JIT 或回退原因；默认不输出额外解释，stdout/退出码与 run 对照不变。"),
+        _ => None,
     }
 }
 
@@ -538,7 +580,52 @@ fn keyword_help(name: &str) -> Option<&'static str> {
     }
 }
 
-fn cmd_vm(path: &Path) -> i32 {
+fn cmd_vm(args: &[String]) -> i32 {
+    let mut max_steps: Option<usize> = None;
+    let mut file: Option<&str> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--max-steps" {
+            match args.get(i + 1) {
+                Some(v) => match v.parse::<usize>() {
+                    Ok(n) if n > 0 => max_steps = Some(n),
+                    _ => {
+                        eprintln!("mynux vm: --max-steps 需要正整数，实际 '{}'", v);
+                        return 2;
+                    }
+                },
+                None => {
+                    eprintln!("mynux vm: --max-steps 缺少数值参数");
+                    return 2;
+                }
+            }
+            i += 2;
+        } else if let Some(v) = arg.strip_prefix("--max-steps=") {
+            match v.parse::<usize>() {
+                Ok(n) if n > 0 => max_steps = Some(n),
+                _ => {
+                    eprintln!("mynux vm: --max-steps 需要正整数，实际 '{}'", v);
+                    return 2;
+                }
+            }
+            i += 1;
+        } else if file.is_none() {
+            file = Some(arg.as_str());
+            i += 1;
+        } else {
+            eprintln!("mynux vm: 多余参数 '{}'", arg);
+            return 2;
+        }
+    }
+    let file = match file {
+        Some(f) => f,
+        None => {
+            eprintln!("mynux: vm 需要一个 .mynux 文件");
+            return 2;
+        }
+    };
+    let path = Path::new(file);
     let src = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -553,25 +640,113 @@ fn cmd_vm(path: &Path) -> i32 {
             return 2;
         }
     };
-    run_on_large_stack(move || match mynux_vm::run_program_detailed(&program) {
-        Ok(out) => {
-            if !out.output.is_empty() {
-                print!("{}", out.output);
+    let limit = max_steps.unwrap_or(mynux_vm::DEFAULT_MAX_STEPS);
+    run_on_large_stack(
+        move || match mynux_vm::run_program_detailed_with_limit(&program, limit) {
+            Ok(out) => {
+                if !out.output.is_empty() {
+                    print!("{}", out.output);
+                }
+                match out.value {
+                    mynux_vm::Value::Int(i) => (i & 0xff) as i32,
+                    mynux_vm::Value::Null => 0,
+                    other => {
+                        let err = mynux_vm::VmError::type_error(format!(
+                            "main 必须返回 Int 或 Null，实际返回 {}",
+                            other.type_name()
+                        ));
+                        eprintln!("mynux: {}", err);
+                        err.cli_code()
+                    }
+                }
             }
-            match out.value {
-                mynux_vm::Value::Int(i) => (i & 0xff) as i32,
-                _ => 0,
+            Err(e) => {
+                let code = e.cli_code();
+                eprintln!("mynux vm: {}", e);
+                code
+            }
+        },
+    )
+}
+
+fn cmd_native(args: &[String]) -> i32 {
+    let mut explain = false;
+    let mut file: Option<&str> = None;
+    for arg in args {
+        if arg == "--explain" {
+            explain = true;
+        } else if file.is_none() {
+            file = Some(arg.as_str());
+        } else {
+            eprintln!("mynux native: 多余参数 '{}'", arg);
+            return 2;
+        }
+    }
+    let file = match file {
+        Some(f) => f,
+        None => {
+            eprintln!("mynux: native 需要一个 .mynux 文件");
+            return 2;
+        }
+    };
+    let path = absolute(Path::new(file));
+    let src = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("mynux native: 无法读取 '{}': {}", path.display(), e);
+            return 2;
+        }
+    };
+    // 正式链路仍是 source → AST → VmProgram/Op → Cranelift。只有编译前
+    // 明确不属于原生子集（Unsupported）的程序才回退完整 tree 后端，原
+    // token/argv 不变；Parse/Compile/Runtime 错误不吞，直接按原错误退出。
+    let program = match mynux_native::compile_once(&src) {
+        Ok(p) => {
+            if explain {
+                eprintln!("mynux native: 已命中 JIT（native 后端）");
+            }
+            p
+        }
+        Err(e) if e.is_unsupported() => {
+            if explain {
+                eprintln!("mynux native: 已回退 run（原因：{}）", e.message);
+            }
+            return cmd_run(&path);
+        }
+        Err(e) => {
+            eprintln!("mynux native: {e}");
+            return 2;
+        }
+    };
+    run_on_large_stack(move || match program.execute() {
+        Ok(out) => {
+            if !out.stdout.is_empty() {
+                print!("{}", out.stdout);
+            }
+            if let Some(error) = out.error {
+                eprintln!("mynux native: {error}");
+                1
+            } else {
+                (out.exit_code as i64 & 0xff) as i32
             }
         }
         Err(e) => {
-            let code = e.cli_code();
-            eprintln!("mynux vm: {}", e);
-            code
+            eprintln!("mynux native: {e}");
+            1
         }
     })
 }
 
-fn cmd_test(tests_arg: Option<&Path>) -> i32 {
+fn cmd_test(args: &[String]) -> i32 {
+    if let Some(first) = args.first() {
+        if first == "--help" || first == "-h" {
+            println!("mynux test [tests_dir]");
+            println!("  运行 golden、vm、native 与 Linux 回归对照固定集成测试。");
+            println!("  全部通过退出码 0；存在失败，或一项测试都未执行时退出码非零。");
+            return 0;
+        }
+    }
+    let tests_arg = args.first().map(|s| Path::new(s));
     let exe = match env::current_exe() {
         Ok(e) => e,
         Err(e) => {
@@ -603,6 +778,10 @@ fn cmd_test(tests_arg: Option<&Path>) -> i32 {
         "测试汇总：通过 {}，失败 {}，跳过 {}",
         summary.passed, summary.failed, summary.skipped
     );
+    if !summary.executed() {
+        eprintln!("未执行任何测试");
+        return 1;
+    }
     if summary.ok() {
         0
     } else {

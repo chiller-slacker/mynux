@@ -1,0 +1,4 @@
+function main {
+    let min (0 - 9223372036854775807 - 1)
+    echo "neg:" (-min)
+}

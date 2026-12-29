@@ -16,6 +16,11 @@ impl TestSummary {
     pub fn ok(&self) -> bool {
         self.failed == 0
     }
+
+    /// 是否至少执行过一项测试（通过或失败都算执行过）；全部为 0 表示空跑。
+    pub fn executed(&self) -> bool {
+        self.passed + self.failed > 0
+    }
 }
 
 pub fn locate_tests_dir(cwd: &Path, exe: &Path) -> Option<PathBuf> {
@@ -25,6 +30,10 @@ pub fn locate_tests_dir(cwd: &Path, exe: &Path) -> Option<PathBuf> {
         exe.parent()
             .and_then(|p| p.parent())
             .map(|p| p.join("tests"))
+            .unwrap_or_default(),
+        exe.parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.join("share").join("mynux").join("tests"))
             .unwrap_or_default(),
     ];
     for c in candidates {
@@ -50,6 +59,11 @@ pub fn run_all(exe: &Path, tests_root: &Path) -> TestSummary {
     if vm.is_dir() {
         let project_root = tests_root.parent().unwrap_or(tests_root);
         run_vm_dir(exe, &vm, project_root, &mut s);
+    }
+    let native = tests_root.join("native");
+    if native.is_dir() {
+        let project_root = tests_root.parent().unwrap_or(tests_root);
+        run_native_dir(exe, &native, project_root, &mut s);
     }
     let regression = tests_root.join("regression");
     if regression.is_dir() {
@@ -242,6 +256,83 @@ fn run_vm_dir(exe: &Path, dir: &Path, cwd: &Path, summary: &mut TestSummary) {
             summary
                 .messages
                 .push(format!("FAIL vm/{}: {}", name, errs.join("; ")));
+        }
+    }
+}
+
+fn run_native_dir(exe: &Path, dir: &Path, cwd: &Path, summary: &mut TestSummary) {
+    let mut files: Vec<PathBuf> = Vec::new();
+    collect_mynux_files(dir, &mut files);
+    files.sort();
+    for file in files {
+        let name = file
+            .strip_prefix(dir)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let execute = |mode: &str| {
+            Command::new(exe)
+                .arg(mode)
+                .arg(&file)
+                .current_dir(cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+        };
+        let (tree, native) = match (execute("run"), execute("native")) {
+            (Ok(t), Ok(n)) => (t, n),
+            (Err(e), _) | (_, Err(e)) => {
+                summary.failed += 1;
+                summary
+                    .messages
+                    .push(format!("FAIL native/{} 无法启动进程: {}", name, e));
+                continue;
+            }
+        };
+        let tree_stdout = normalize(&String::from_utf8_lossy(&tree.stdout));
+        let native_stdout = normalize(&String::from_utf8_lossy(&native.stdout));
+        let native_stderr = normalize(&String::from_utf8_lossy(&native.stderr));
+        let tree_code = tree.status.code().unwrap_or(-1);
+        let native_code = native.status.code().unwrap_or(-1);
+        let mut errs = Vec::new();
+        if tree_stdout != native_stdout {
+            errs.push(format!(
+                "stdout 与树遍历不一致\n  tree  : {:?}\n  native: {:?}",
+                tree_stdout, native_stdout
+            ));
+        }
+        if tree_code != native_code {
+            errs.push(format!(
+                "退出码与树遍历不一致 tree={} native={}",
+                tree_code, native_code
+            ));
+        }
+        let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+        let contains_path = file
+            .parent()
+            .unwrap_or(dir)
+            .join(format!("{}.stderr_contains", stem));
+        if let Ok(contains) = fs::read_to_string(contains_path) {
+            for needle in contains.lines().map(str::trim).filter(|s| !s.is_empty()) {
+                if !native_stderr.contains(needle) {
+                    errs.push(format!(
+                        "stderr 缺少片段 {:?}，实际 {:?}",
+                        needle, native_stderr
+                    ));
+                }
+            }
+        } else if tree_code == 0 && !native_stderr.is_empty() {
+            errs.push(format!("成功用例 stderr 应为空，实际 {:?}", native_stderr));
+        }
+        if errs.is_empty() {
+            summary.passed += 1;
+            summary.messages.push(format!("PASS native/{}", name));
+        } else {
+            summary.failed += 1;
+            summary
+                .messages
+                .push(format!("FAIL native/{}: {}", name, errs.join("; ")));
         }
     }
 }

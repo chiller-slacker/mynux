@@ -15,3 +15,4 @@ path = "src/bin/perf.rs"
 mynux-parser = { workspace = true }
 mynux-runtime = { workspace = true }
 mynux-vm = { workspace = true }
+mynux-native = { workspace = true }

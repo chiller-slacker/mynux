@@ -1,0 +1,15 @@
+function scale n:Int returns:Int {
+    let m n * 2
+    function inner k:Int returns:Int {
+        return m + k
+    }
+    return (inner 3)
+}
+function main {
+    let x 10
+    if true {
+        let x 20
+        echo "inner:" $x
+    }
+    echo "outer:" $x "scale:" (scale 4)
+}

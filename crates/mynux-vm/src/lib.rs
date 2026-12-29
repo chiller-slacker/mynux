@@ -83,7 +83,7 @@ thread_local! {
 }
 
 impl Value {
-    fn type_name(&self) -> &'static str {
+    pub fn type_name(&self) -> &'static str {
         match self {
             Value::Null => "Null",
             Value::Bool(_) => "Bool",
@@ -497,6 +497,8 @@ pub enum Op {
     JumpIfFalse(usize),
     JumpIfFalseKeep(usize),
     JumpIfTrueKeep(usize),
+    /// 超级指令：比较后若结果为假则跳转（peephole 由 比较 + JumpIfFalse 融合而来）。
+    CmpBranch(Box<Op>, usize),
     CheckBool,
     Call(usize, u16),
     Return,
@@ -583,13 +585,24 @@ pub struct VmOutcome {
 // Public entry points
 // ----------------------------------------------------------------------
 
+/// VM 单次执行的默认步数上限（1000 万）。CLI 可经 `mynux vm --max-steps N` 调整。
+pub const DEFAULT_MAX_STEPS: usize = 10_000_000;
+
 pub fn run_program(program: &Program) -> Result<VmOutcome, String> {
     run_program_detailed(program).map_err(|e| e.message)
 }
 
 pub fn run_program_detailed(program: &Program) -> Result<VmOutcome, VmError> {
+    run_program_detailed_with_limit(program, DEFAULT_MAX_STEPS)
+}
+
+/// 与 [`run_program_detailed`] 相同，但显式指定单次执行的步数上限。
+pub fn run_program_detailed_with_limit(
+    program: &Program,
+    max_steps: usize,
+) -> Result<VmOutcome, VmError> {
     let vm_prog = compile_program_detailed(program)?;
-    run_compiled_detailed(&vm_prog)
+    run_compiled_detailed_with_limit(&vm_prog, max_steps)
 }
 
 pub fn compile_program(program: &Program) -> Result<VmProgram, String> {
@@ -885,6 +898,10 @@ pub fn compile_program_detailed(program: &Program) -> Result<VmProgram, VmError>
     } else {
         None
     };
+    for ch in &mut chunks {
+        peephole_fuse_cmp_branch(&mut ch.code);
+    }
+
     Ok(VmProgram {
         chunks,
         main_index,
@@ -894,11 +911,88 @@ pub fn compile_program_detailed(program: &Program) -> Result<VmProgram, VmError>
     })
 }
 
+fn is_cmp_op(op: &Op) -> bool {
+    matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Gt | Op::Le | Op::Ge)
+}
+
+fn remap_jump_target(t: usize, new_idx: &[usize]) -> usize {
+    new_idx[t]
+}
+
+fn remap_jump_op(op: Op, new_idx: &[usize]) -> Op {
+    match op {
+        Op::Jump(t) => Op::Jump(remap_jump_target(t, new_idx)),
+        Op::JumpIfFalse(t) => Op::JumpIfFalse(remap_jump_target(t, new_idx)),
+        Op::JumpIfFalseKeep(t) => Op::JumpIfFalseKeep(remap_jump_target(t, new_idx)),
+        Op::JumpIfTrueKeep(t) => Op::JumpIfTrueKeep(remap_jump_target(t, new_idx)),
+        Op::CmpBranch(cmp, t) => Op::CmpBranch(cmp, remap_jump_target(t, new_idx)),
+        other => other,
+    }
+}
+
+/// Peephole：把相邻的「比较指令 + JumpIfFalse」融合为单条 CmpBranch 超级指令。
+/// 删除被融合的 JumpIfFalse 后，按原始索引→新索引重映射所有跳转目标。
+fn peephole_fuse_cmp_branch(code: &mut Vec<Op>) {
+    let mut pairs: Vec<(usize, usize, usize)> = Vec::new();
+    let mut removed: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i + 1 < code.len() {
+        if is_cmp_op(&code[i]) {
+            if let Op::JumpIfFalse(t) = &code[i + 1] {
+                pairs.push((i, i + 1, *t));
+                removed.push(i + 1);
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if pairs.is_empty() {
+        return;
+    }
+    // 原始索引 -> 新索引；被删除的指令记为 usize::MAX。
+    let mut new_idx: Vec<usize> = Vec::with_capacity(code.len());
+    let mut ni = 0;
+    for orig in 0..code.len() {
+        if removed.contains(&orig) {
+            new_idx.push(usize::MAX);
+        } else {
+            new_idx.push(ni);
+            ni += 1;
+        }
+    }
+    let mut out: Vec<Op> = Vec::with_capacity(ni);
+    let mut j = 0;
+    for ri in 0..code.len() {
+        if removed.contains(&ri) {
+            continue;
+        }
+        if j < pairs.len() && pairs[j].0 == ri {
+            let cmp = std::mem::replace(&mut code[ri], Op::Jump(0));
+            let target = remap_jump_target(pairs[j].2, &new_idx);
+            out.push(Op::CmpBranch(Box::new(cmp), target));
+            j += 1;
+        } else {
+            let op = std::mem::replace(&mut code[ri], Op::Jump(0));
+            out.push(remap_jump_op(op, &new_idx));
+        }
+    }
+    *code = out;
+}
+
 pub fn run_compiled(vm_prog: &VmProgram) -> Result<VmOutcome, String> {
     run_compiled_detailed(vm_prog).map_err(|e| e.message)
 }
 
 pub fn run_compiled_detailed(vm_prog: &VmProgram) -> Result<VmOutcome, VmError> {
+    run_compiled_detailed_with_limit(vm_prog, DEFAULT_MAX_STEPS)
+}
+
+/// 与 [`run_compiled_detailed`] 相同，但显式指定单次执行的步数上限。
+pub fn run_compiled_detailed_with_limit(
+    vm_prog: &VmProgram,
+    max_steps: usize,
+) -> Result<VmOutcome, VmError> {
     // GC  arena 贯穿整次执行；guard 在返回时析构，脱离线程 arena。
     let _arena = gc::enter_arena();
     gc::set_allocation_threshold(gc_threshold());
@@ -909,6 +1003,7 @@ pub fn run_compiled_detailed(vm_prog: &VmProgram) -> Result<VmOutcome, VmError> 
         handlers: Vec::new(),
         call_depth: 0,
         frames: Vec::new(),
+        max_steps,
     };
     vm.exec_chunk(0, Vec::new())?;
     let value = if let Some(mi) = vm_prog.main_index {
@@ -960,6 +1055,8 @@ struct Vm<'a> {
     handlers: Vec<Handler>,
     call_depth: usize,
     frames: Vec<Frame>,
+    /// 单次 `run_loop` 允许执行的指令条数上限。
+    max_steps: usize,
 }
 
 impl<'a> Vm<'a> {
@@ -1026,10 +1123,12 @@ impl<'a> Vm<'a> {
                 return Ok(frame.stack.pop().unwrap_or(Value::Null));
             }
             steps += 1;
-            if steps > 10_000_000 {
-                return Err(runtime_err("vm: 执行步数超过 1000 万，可能存在死循环"));
+            if steps > self.max_steps {
+                return Err(runtime_err(format!(
+                    "vm: 执行步数超过上限 {}（当前上限 {}，可用 mynux vm --max-steps N 调整；可能存在死循环）",
+                    self.max_steps, self.max_steps
+                )));
             }
-            self.gc_safe_point();
             let chunk_idx = self.frames[fi].chunk_idx;
             let pc = self.frames[fi].pc;
             // 直接借用指令而不是每条指令克隆整个 Op 枚举；step 只读 op。
@@ -1227,6 +1326,21 @@ impl<'a> Vm<'a> {
                     self.frames[fi].pc = *target;
                 }
             }
+            Op::CmpBranch(cmp, target) => {
+                let b = self.frames[fi]
+                    .stack
+                    .pop()
+                    .ok_or_else(|| runtime_err("vm: 栈下溢"))?;
+                let a = self.frames[fi]
+                    .stack
+                    .pop()
+                    .ok_or_else(|| runtime_err("vm: 栈下溢"))?;
+                let v = compare(cmp.as_ref(), a, b)?;
+                let cond = expect_bool(v, "条件")?;
+                if !cond {
+                    self.frames[fi].pc = *target;
+                }
+            }
             Op::JumpIfFalseKeep(target) => {
                 let v = self.frames[fi]
                     .stack
@@ -1264,6 +1378,8 @@ impl<'a> Vm<'a> {
                 let r = self.exec_chunk(*idx, args);
                 self.call_depth -= 1;
                 self.frames[fi].stack.push(r?);
+                // 调用返回是天然 GC 安全点：子帧已回收，返回值在栈上成为根。
+                self.gc_safe_point();
             }
             Op::Return => {
                 let v = self.frames[fi].stack.pop().unwrap_or(Value::Null);
@@ -1291,6 +1407,7 @@ impl<'a> Vm<'a> {
                 let n = *n as usize;
                 let items = pop_args(&mut self.frames[fi].stack, n);
                 self.frames[fi].stack.push(gc_list(items));
+                self.gc_safe_point();
             }
             Op::MakeMap(n) => {
                 let n = *n as usize;
@@ -1311,15 +1428,18 @@ impl<'a> Vm<'a> {
                     i += 2;
                 }
                 self.frames[fi].stack.push(gc_map(entries));
+                self.gc_safe_point();
             }
             Op::Range(argc) => {
                 let args = pop_args(&mut self.frames[fi].stack, *argc as usize);
                 self.frames[fi].stack.push(eval_range(args)?);
+                self.gc_safe_point();
             }
             Op::BuiltinCall(name, argc) => {
                 let args = pop_args(&mut self.frames[fi].stack, *argc as usize);
                 let v = self.exec_builtin(name, args)?;
                 self.frames[fi].stack.push(v);
+                self.gc_safe_point();
             }
             Op::MemberGet(field) => {
                 let recv = self.frames[fi]
@@ -1337,6 +1457,7 @@ impl<'a> Vm<'a> {
                     .ok_or_else(|| runtime_err("vm: 栈下溢"))?;
                 let v = self.exec_member_call(recv, field, args)?;
                 self.frames[fi].stack.push(v);
+                self.gc_safe_point();
             }
             Op::SetMember(field) => {
                 let val = self.frames[fi]
@@ -1353,6 +1474,7 @@ impl<'a> Vm<'a> {
                 let args = pop_args(&mut self.frames[fi].stack, *argc as usize);
                 let v = self.exec_construct(*class_idx, args)?;
                 self.frames[fi].stack.push(v);
+                self.gc_safe_point();
             }
             Op::MethodCall(method, argc) => {
                 let args = pop_args(&mut self.frames[fi].stack, *argc as usize);
@@ -1362,6 +1484,7 @@ impl<'a> Vm<'a> {
                     .ok_or_else(|| runtime_err("vm: 栈下溢"))?;
                 let v = self.exec_member_call(recv, method, args)?;
                 self.frames[fi].stack.push(v);
+                self.gc_safe_point();
             }
             Op::CheckType(ty) => {
                 let v = self.frames[fi]
@@ -2578,6 +2701,7 @@ impl Compiler {
             Op::Jump(t) | Op::JumpIfFalse(t) | Op::JumpIfFalseKeep(t) | Op::JumpIfTrueKeep(t) => {
                 *t = target
             }
+            Op::CmpBranch(_, t) => *t = target,
             other => panic!("patch_jump on non-jump {:?}", other),
         }
     }
@@ -3373,6 +3497,44 @@ mod tests {
         run_program_detailed(&program)
     }
 
+    fn run_with_limit(src: &str, max_steps: usize) -> Result<VmOutcome, VmError> {
+        let program = parse_program(src).map_err(|errs| {
+            VmError::compile(
+                errs.first()
+                    .map(|e| e.message.clone())
+                    .unwrap_or_else(|| "parse error".into()),
+            )
+        })?;
+        run_program_detailed_with_limit(&program, max_steps)
+    }
+
+    #[test]
+    fn default_step_limit_is_ten_million() {
+        assert_eq!(DEFAULT_MAX_STEPS, 10_000_000);
+    }
+
+    #[test]
+    fn step_limit_is_enforced_and_configurable() {
+        let src = r#"
+function main {
+    let i 0
+    while i < 50000 {
+        set i i + 1
+    }
+    echo "done" $i
+    return 0
+}
+"#;
+        // 低上限触发步数上限错误，文案带上限数值与 --max-steps 调整提示。
+        let err = run_with_limit(src, 10_000).expect_err("低上限应触发步数上限");
+        assert_eq!(err.kind, VmErrorKind::Runtime);
+        assert!(err.message.contains("10000"));
+        assert!(err.message.contains("--max-steps"));
+        // 提高上限后同一程序成功（兼容原 run_program_detailed 走默认上限）。
+        let out = run_with_limit(src, 1_000_000).expect("提高上限后应运行完成");
+        assert_eq!(out.output.trim(), "done 50000");
+    }
+
     #[test]
     fn vm_fib_preserved() {
         let src = r#"
@@ -3978,5 +4140,145 @@ function main {
         c_rc.borrow_mut().push(c.clone());
 
         assert!(!eq_value(&a, &c));
+    }
+
+    #[test]
+    fn prime_superinstruction_correct() {
+        let src = r#"
+function is_prime n:Int returns:Int {
+    if n < 2 { return 0 }
+    if n % 2 == 0 {
+        if n == 2 { return 1 }
+        return 0
+    }
+    let i 3
+    while i * i <= n {
+        if n % i == 0 { return 0 }
+        set i i + 2
+    }
+    return 1
+}
+function main {
+    let out 0
+    let x 2
+    while x <= 2000 {
+        set out out + (is_prime x)
+        set x x + 1
+    }
+    echo $out
+    return 0
+}
+"#;
+        let out = run(src).expect("prime run");
+        assert_eq!(out.output.trim(), "303", "output={}", out.output);
+    }
+
+    #[test]
+    fn prime_repeated_compiled_reuse() {
+        let src = r#"
+function is_prime n:Int returns:Int {
+    if n < 2 { return 0 }
+    if n % 2 == 0 {
+        if n == 2 { return 1 }
+        return 0
+    }
+    let i 3
+    while i * i <= n {
+        if n % i == 0 { return 0 }
+        set i i + 2
+    }
+    return 1
+}
+function count_primes n:Int returns:Int {
+    let c 0
+    let x 2
+    while x <= n {
+        if (is_prime x) == 1 { set c c + 1 }
+        set x x + 1
+    }
+    return c
+}
+function main {
+    let result (count_primes 2000)
+    return result
+}
+"#;
+        let program = parse_program(src).unwrap();
+        let compiled = compile_program(&program).unwrap();
+        for _ in 0..5 {
+            let out = run_compiled(&compiled).expect("reuse run");
+            let v = match &out.value {
+                Value::Int(i) => *i,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(v, 303, "repeated reuse result={v}");
+        }
+    }
+
+    #[test]
+    fn int_boundaries_negatives_and_wrapping() {
+        let src = r#"
+function main {
+    echo "z1:" (0 - 1)
+    echo "n2:" (-1 - 1)
+    echo "sub:" (5 - 10)
+    echo "modp:" (17 % 5)
+    echo "modn:" (-17 % 5)
+    echo "div:" (100 / 7)
+    echo "mul:" (7 * 8)
+    echo "lt:" (-1 < 0)
+    echo "gt:" (-3 > -5)
+    echo "eq:" (0 == 0)
+}
+"#;
+        let out = run(src).expect("boundary run");
+        assert_eq!(
+            out.output.trim(),
+            [
+                "z1: -1", "n2: -2", "sub: -5", "modp: 2", "modn: -2", "div: 14", "mul: 56",
+                "lt: true", "gt: true", "eq: true"
+            ]
+            .join("\n")
+        );
+        assert_eq!((-17i64).wrapping_rem(5), -2);
+    }
+
+    #[test]
+    fn type_error_preserved_for_non_numeric() {
+        let src = r#"
+function main {
+    let code 0
+    try {
+        let a 1 + "x"
+    } catch e {
+        set code e.code
+    }
+    try {
+        let b 3 < "y"
+    } catch e {
+        set code code + 1
+    }
+    echo "code:" $code
+}
+"#;
+        let out = run(src).expect("type error run");
+        assert_eq!(out.output.trim(), "code: 2");
+    }
+
+    #[test]
+    fn recursion_factorial_preserved() {
+        let fact = r#"
+function fact n:Int returns:Int {
+    if n <= 1 {
+        return 1
+    }
+    return n * (fact (n - 1))
+}
+function main {
+    echo "fact:" (fact 20)
+}
+"#;
+        let out = run(fact).expect("factorial run");
+        assert_eq!(out.output.trim(), "fact: 2432902008176640000");
     }
 }

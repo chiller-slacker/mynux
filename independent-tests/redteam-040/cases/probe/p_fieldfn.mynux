@@ -1,0 +1,23 @@
+import std.collections
+
+class Holder {
+    field fn Any
+    constructor f:Any {
+        set self.fn f
+    }
+}
+
+function make base:Int {
+    function add n:Int returns:Int {
+        return base + n
+    }
+    let h Holder null
+    set h.fn add
+    return h
+}
+
+function main {
+    let h make 30
+    let g h.fn
+    echo "holder:" (g 5)
+}

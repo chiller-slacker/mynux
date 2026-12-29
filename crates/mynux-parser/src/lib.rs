@@ -15,6 +15,10 @@ mod semantics;
 pub struct ParseError {
     pub message: String,
     pub span: Span,
+    /// Fatal errors (unsupported features, depth budget) must propagate even
+    /// inside a declaration-vs-command disambiguation attempt; they are not
+    /// rolled back to a raw Linux command line.
+    pub fatal: bool,
 }
 
 impl ParseError {
@@ -22,9 +26,26 @@ impl ParseError {
         Self {
             message: message.into(),
             span,
+            fatal: false,
+        }
+    }
+
+    pub fn fatal(message: impl Into<String>, span: Span) -> Self {
+        Self {
+            message: message.into(),
+            span,
+            fatal: true,
         }
     }
 }
+
+/// Unified recursion budget for the shared front-end.  Every nested context
+/// (parenthesized expression, code block, command substitution, unary chain)
+/// counts one layer; deeper input is reported as an ordinary parse diagnostic
+/// instead of risking a stack overflow on the default thread stack.
+pub const MAX_PARSE_DEPTH: usize = 512;
+
+const DEPTH_LIMIT_MESSAGE: &str = "嵌套过深（超过 512 层）";
 
 pub fn parse_program(src: &str) -> Result<Program, Vec<ParseError>> {
     let tokens = match lex(src) {
@@ -72,6 +93,7 @@ pub struct Parser<'a> {
     pos: usize,
     errors: Vec<ParseError>,
     loop_depth: usize,
+    depth: usize,
     var_scopes: Vec<HashSet<String>>,
     callable_names: HashSet<String>,
 }
@@ -82,7 +104,27 @@ struct ParseSnapshot {
     pos: usize,
     scopes: Vec<HashSet<String>>,
     loop_depth: usize,
+    depth: usize,
     errors_len: usize,
+}
+
+/// RAII guard that releases one parse-depth layer when the enclosing
+/// recursive context returns (success or error).  It holds a raw pointer to
+/// the depth counter instead of a `&mut Parser` so the parser can keep using
+/// `self` throughout the guarded body without borrow-checker interference.
+struct DepthGuard {
+    depth: *mut usize,
+}
+
+impl Drop for DepthGuard {
+    fn drop(&mut self) {
+        // Safety: the guard is created from `&mut self.depth` and lives only
+        // for the duration of the enclosing parser method; the Parser is not
+        // moved while the guard exists.
+        unsafe {
+            *self.depth = (*self.depth).saturating_sub(1);
+        }
+    }
 }
 
 impl<'a> Parser<'a> {
@@ -103,6 +145,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             errors: Vec::new(),
             loop_depth: 0,
+            depth: 0,
             var_scopes: vec![HashSet::new()],
             callable_names,
         }
@@ -127,6 +170,7 @@ impl<'a> Parser<'a> {
             pos: self.pos,
             scopes: self.var_scopes.clone(),
             loop_depth: self.loop_depth,
+            depth: self.depth,
             errors_len: self.errors.len(),
         }
     }
@@ -135,7 +179,26 @@ impl<'a> Parser<'a> {
         self.pos = snap.pos;
         self.var_scopes = snap.scopes;
         self.loop_depth = snap.loop_depth;
+        self.depth = snap.depth;
         self.errors.truncate(snap.errors_len);
+    }
+
+    /// Check the shared recursion budget before entering a nested context.
+    fn enter_depth(&mut self, span: Span) -> Result<(), ParseError> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(ParseError::fatal(DEPTH_LIMIT_MESSAGE, span));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    /// RAII wrapper around [`enter_depth`](Self::enter_depth); the layer is
+    /// released automatically when the guard goes out of scope.
+    fn depth_guard(&mut self, span: Span) -> Result<DepthGuard, ParseError> {
+        self.enter_depth(span)?;
+        Ok(DepthGuard {
+            depth: &mut self.depth,
+        })
     }
 
     /// Try to parse a declaration.  Only a complete, well-formed statement at
@@ -150,7 +213,11 @@ impl<'a> Parser<'a> {
         let snap = self.snapshot();
         let committed = match decl(self) {
             Ok(stmt) if self.at_stmt_end() => Some(stmt),
-            _ => None,
+            Ok(_) => None,
+            // Fatal diagnostics (unsupported features, depth budget) must not
+            // be rolled back to a raw command line.
+            Err(e) if e.fatal => return Err(e),
+            Err(_) => None,
         };
         match committed {
             Some(stmt) => Ok(stmt),
@@ -398,6 +465,31 @@ impl<'a> Parser<'a> {
                 }
                 "module" => self.parse_module(),
                 "import" => self.parse_import(),
+                "async" => {
+                    // `async` is reserved for a future async-function feature.
+                    // Only flag it in a declaration-looking position; a bare
+                    // `async ...` command line keeps its original argv.
+                    let next_is_decl = matches!(
+                        self.peek_n(1).kind,
+                        TokenKind::Ident(ref s)
+                            if matches!(
+                                s.as_str(),
+                                "function" | "method" | "class" | "interface" | "enum" | "constructor"
+                            )
+                    );
+                    if next_is_decl {
+                        Err(ParseError::fatal(
+                            "当前版本尚不支持 async 异步函数",
+                            tok.span,
+                        ))
+                    } else {
+                        let line = self.parse_command_chain()?;
+                        Ok(Stmt::Command {
+                            span: line.span,
+                            line,
+                        })
+                    }
+                }
                 "capture" => {
                     let sp = self.advance().span;
                     let pipe = self.parse_pipeline(CaptureMode::Capture)?;
@@ -458,12 +550,16 @@ impl<'a> Parser<'a> {
                     // `user.greet "Bob"`).  Otherwise it is a command line.
                     if self.is_declared_var(name) {
                         let save = self.pos;
-                        let expr_res = self.parse_expression();
-                        if let Ok(expr) = expr_res {
-                            if self.at_stmt_end() {
+                        match self.parse_expression() {
+                            Ok(expr) if self.at_stmt_end() => {
                                 let sp = expr.span();
                                 return Ok(Stmt::Expr { expr, span: sp });
                             }
+                            Ok(_) => {}
+                            // Fatal diagnostics (depth budget, unsupported
+                            // features) must not be rolled back to a command.
+                            Err(e) if e.fatal => return Err(e),
+                            Err(_) => {}
                         }
                         self.pos = save;
                     }
@@ -701,10 +797,25 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Reject generic argument lists (`List<Int>`, `C<T>`) at a type or
+    /// declaration position; generics are not part of this version.
+    fn reject_generic_args(&self, name_span: Span) -> Result<(), ParseError> {
+        if matches!(self.peek_kind(), TokenKind::Lt) {
+            Err(ParseError::fatal(
+                "当前版本尚不支持泛型类型参数（如 List<Int>）",
+                self.peek().span,
+            ))
+        } else {
+            let _ = name_span;
+            Ok(())
+        }
+    }
+
     fn parse_optional_type(&mut self) -> Result<Option<String>, ParseError> {
         if matches!(self.peek_kind(), TokenKind::Colon) {
             self.advance();
-            let (ty, _) = self.expect_ident("类型名")?;
+            let (ty, ty_span) = self.expect_ident("类型名")?;
+            self.reject_generic_args(ty_span)?;
             Ok(Some(ty))
         } else {
             Ok(None)
@@ -767,7 +878,8 @@ impl<'a> Parser<'a> {
 
     fn parse_function(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
         let kw = self.advance(); // function
-        let (name, _) = self.expect_ident("函数名")?;
+        let (name, name_span) = self.expect_ident("函数名")?;
+        self.reject_generic_args(name_span)?;
         let params = self.parse_params()?;
         let returns = self.parse_returns()?;
         let saved_loop = self.loop_depth;
@@ -816,7 +928,8 @@ impl<'a> Parser<'a> {
         if self.is_ident("returns") && matches!(self.peek_n(1).kind, TokenKind::Colon) {
             self.advance();
             self.advance();
-            let (ty, _) = self.expect_ident("返回类型")?;
+            let (ty, ty_span) = self.expect_ident("返回类型")?;
+            self.reject_generic_args(ty_span)?;
             Ok(Some(ty))
         } else {
             Ok(None)
@@ -825,16 +938,21 @@ impl<'a> Parser<'a> {
 
     fn parse_class(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
         let kw = self.advance(); // class
-        let (name, _) = self.expect_ident("类名")?;
+        let (name, name_span) = self.expect_ident("类名")?;
+        self.reject_generic_args(name_span)?;
         let extends = if self.eat_ident("extends") {
-            Some(self.expect_ident("父类名")?.0)
+            let (parent, parent_span) = self.expect_ident("父类名")?;
+            self.reject_generic_args(parent_span)?;
+            Some(parent)
         } else {
             None
         };
         let mut implements = Vec::new();
         if self.eat_ident("implements") {
             loop {
-                implements.push(self.expect_ident("接口名")?.0);
+                let (iface, iface_span) = self.expect_ident("接口名")?;
+                self.reject_generic_args(iface_span)?;
+                implements.push(iface);
                 if !matches!(self.peek_kind(), TokenKind::Comma) {
                     break;
                 }
@@ -873,7 +991,8 @@ impl<'a> Parser<'a> {
             if self.is_ident("field") {
                 let fkw = self.advance();
                 let (fname, _) = self.expect_ident("字段名")?;
-                let (fty, _) = self.expect_ident("字段类型")?;
+                let (fty, fty_span) = self.expect_ident("字段类型")?;
+                self.reject_generic_args(fty_span)?;
                 if fields.iter().any(|f: &FieldDef| f.name == fname) {
                     return Err(ParseError::new(
                         format!("字段 '{}' 重复声明", fname),
@@ -945,11 +1064,14 @@ impl<'a> Parser<'a> {
 
     fn parse_interface(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
         let kw = self.advance();
-        let (name, _) = self.expect_ident("接口名")?;
+        let (name, name_span) = self.expect_ident("接口名")?;
+        self.reject_generic_args(name_span)?;
         let mut extends = Vec::new();
         if self.eat_ident("extends") {
             loop {
-                extends.push(self.expect_ident("父接口名")?.0);
+                let (parent, parent_span) = self.expect_ident("父接口名")?;
+                self.reject_generic_args(parent_span)?;
+                extends.push(parent);
                 if !matches!(self.peek_kind(), TokenKind::Comma) {
                     break;
                 }
@@ -1007,7 +1129,8 @@ impl<'a> Parser<'a> {
 
     fn parse_enum(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
         let kw = self.advance();
-        let (name, _) = self.expect_ident("枚举名")?;
+        let (name, name_span) = self.expect_ident("枚举名")?;
+        self.reject_generic_args(name_span)?;
         self.expect_kind(&TokenKind::LBrace, "enum 后需要 '{'")?;
         let mut variants = Vec::new();
         loop {
@@ -1043,7 +1166,8 @@ impl<'a> Parser<'a> {
     fn parse_type_alias(&mut self) -> Result<Stmt, ParseError> {
         let kw = self.advance();
         let (name, nspan) = self.expect_ident("类型别名")?;
-        let (target, _tspan) = self.expect_ident("目标类型")?;
+        let (target, tspan) = self.expect_ident("目标类型")?;
+        self.reject_generic_args(tspan)?;
         // A type alias commits as a declaration only when it does not shadow a
         // shell builtin/external command name.  An undeclared or cyclic target
         // still commits; cycle/undeclared checking lives in the semantics pass.
@@ -1066,6 +1190,7 @@ impl<'a> Parser<'a> {
 
     fn parse_block_with_bindings(&mut self, bindings: &[String]) -> Result<Block, ParseError> {
         let open = self.expect_kind(&TokenKind::LBrace, "代码块需要 '{'")?;
+        let _guard = self.depth_guard(open.span)?;
         self.push_scope(bindings);
         let result = (|| -> Result<Block, ParseError> {
             let mut stmts = Vec::new();
@@ -1109,6 +1234,9 @@ impl<'a> Parser<'a> {
             let else_tok = self.advance();
             self.skip_newlines();
             if self.is_ident("if") {
+                // `else if` recurses through parse_if directly; count this
+                // chain edge as one nesting layer alongside blocks and parens.
+                let _guard = self.depth_guard(else_tok.span)?;
                 let nested = self.parse_if()?;
                 let nsp = stmt_span(&nested);
                 let block = Block {
@@ -1323,59 +1451,51 @@ impl<'a> Parser<'a> {
     // ------------------------------------------------------------------
 
     fn parse_expression(&mut self) -> Result<Expr, ParseError> {
-        self.parse_or()
+        self.parse_bp(0)
     }
 
-    fn parse_or(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.parse_and()?;
-        while self.is_ident("or") {
-            let op_tok = self.advance();
-            let right = self.parse_and()?;
-            let sp = Span::merge(left.span(), right.span());
-            let _ = op_tok;
-            left = Expr::Binary(Box::new(left), BinOp::Or, Box::new(right), sp);
+    /// Infix operator with its right-binding power (higher = tighter).
+    fn infix_binding(&self) -> Option<(BinOp, u8)> {
+        let kind = self.peek_kind();
+        if let TokenKind::Ident(name) = &kind {
+            return match name.as_str() {
+                "or" => Some((BinOp::Or, 1)),
+                "and" => Some((BinOp::And, 2)),
+                _ => None,
+            };
         }
-        Ok(left)
-    }
-
-    fn parse_and(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.parse_not()?;
-        while self.is_ident("and") {
-            self.advance();
-            let right = self.parse_not()?;
-            let sp = Span::merge(left.span(), right.span());
-            left = Expr::Binary(Box::new(left), BinOp::And, Box::new(right), sp);
-        }
-        Ok(left)
-    }
-
-    fn parse_not(&mut self) -> Result<Expr, ParseError> {
-        if self.is_ident("not") {
-            let tok = self.advance();
-            let inner = self.parse_not()?;
-            let sp = Span::merge(tok.span, inner.span());
-            Ok(Expr::Unary(UnaryOp::Not, Box::new(inner), sp))
-        } else {
-            self.parse_comparison()
-        }
-    }
-
-    fn parse_comparison(&mut self) -> Result<Expr, ParseError> {
-        let left = self.parse_additive()?;
-        let op = match self.peek_kind() {
-            TokenKind::EqEq => Some(BinOp::Eq),
-            TokenKind::NotEq => Some(BinOp::Ne),
-            TokenKind::Lt => Some(BinOp::Lt),
-            TokenKind::Gt => Some(BinOp::Gt),
-            TokenKind::LtEq => Some(BinOp::Le),
-            TokenKind::GtEq => Some(BinOp::Ge),
+        match kind {
+            TokenKind::EqEq => Some((BinOp::Eq, 3)),
+            TokenKind::NotEq => Some((BinOp::Ne, 3)),
+            TokenKind::Lt => Some((BinOp::Lt, 3)),
+            TokenKind::Gt => Some((BinOp::Gt, 3)),
+            TokenKind::LtEq => Some((BinOp::Le, 3)),
+            TokenKind::GtEq => Some((BinOp::Ge, 3)),
+            TokenKind::Plus => Some((BinOp::Add, 4)),
+            TokenKind::Minus => Some((BinOp::Sub, 4)),
+            TokenKind::Star => Some((BinOp::Mul, 5)),
+            TokenKind::Slash => Some((BinOp::Div, 5)),
+            TokenKind::Percent => Some((BinOp::Mod, 5)),
             _ => None,
-        };
-        if let Some(op) = op {
+        }
+    }
+
+    /// Precedence-climbing expression parser.  Folds the old per-precedence
+    /// recursive layers into a single loop so nested parentheses consume far
+    /// fewer stack frames per nesting level.
+    fn parse_bp(&mut self, min_bp: u8) -> Result<Expr, ParseError> {
+        let mut left = self.parse_prefix()?;
+        while let Some((op, bp)) = self.infix_binding() {
+            if bp < min_bp {
+                break;
+            }
             self.advance();
-            let right = self.parse_additive()?;
-            let sp = Span::merge(left.span(), right.span());
+            let right = self.parse_bp(bp + 1)?;
+            // Reject chained comparisons (`a < b < c`), matching the old grammar.
             if matches!(
+                op,
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
+            ) && matches!(
                 self.peek_kind(),
                 TokenKind::EqEq
                     | TokenKind::NotEq
@@ -1389,56 +1509,35 @@ impl<'a> Parser<'a> {
                     self.peek().span,
                 ));
             }
-            Ok(Expr::Binary(Box::new(left), op, Box::new(right), sp))
-        } else {
-            Ok(left)
-        }
-    }
-
-    fn parse_additive(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.parse_multiplicative()?;
-        loop {
-            let op = match self.peek_kind() {
-                TokenKind::Plus => BinOp::Add,
-                TokenKind::Minus => BinOp::Sub,
-                _ => break,
-            };
-            self.advance();
-            let right = self.parse_multiplicative()?;
             let sp = Span::merge(left.span(), right.span());
             left = Expr::Binary(Box::new(left), op, Box::new(right), sp);
         }
         Ok(left)
     }
 
-    fn parse_multiplicative(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.parse_unary()?;
-        loop {
-            let op = match self.peek_kind() {
-                TokenKind::Star => BinOp::Mul,
-                TokenKind::Slash => BinOp::Div,
-                TokenKind::Percent => BinOp::Mod,
-                _ => break,
-            };
-            self.advance();
-            let right = self.parse_unary()?;
-            let sp = Span::merge(left.span(), right.span());
-            left = Expr::Binary(Box::new(left), op, Box::new(right), sp);
+    fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
+        if self.is_ident("not") {
+            let tok = self.advance();
+            let _guard = self.depth_guard(tok.span)?;
+            // `not` binds tighter than `and`/`or` but its operand is a full
+            // comparison-level expression (matching the old grammar:
+            // `not 1 == 2` means `not (1 == 2)`).
+            let inner = self.parse_bp(3)?;
+            let sp = Span::merge(tok.span, inner.span());
+            return Ok(Expr::Unary(UnaryOp::Not, Box::new(inner), sp));
         }
-        Ok(left)
-    }
-
-    fn parse_unary(&mut self) -> Result<Expr, ParseError> {
         match self.peek_kind() {
             TokenKind::Minus => {
                 let tok = self.advance();
-                let inner = self.parse_unary()?;
+                let _guard = self.depth_guard(tok.span)?;
+                let inner = self.parse_prefix()?;
                 let sp = Span::merge(tok.span, inner.span());
                 Ok(Expr::Unary(UnaryOp::Neg, Box::new(inner), sp))
             }
             TokenKind::Plus => {
                 let tok = self.advance();
-                let inner = self.parse_unary()?;
+                let _guard = self.depth_guard(tok.span)?;
+                let inner = self.parse_prefix()?;
                 let sp = Span::merge(tok.span, inner.span());
                 Ok(Expr::Unary(UnaryOp::Pos, Box::new(inner), sp))
             }
@@ -1511,6 +1610,10 @@ impl<'a> Parser<'a> {
                     "true" => Ok(Expr::Literal(Literal::Bool(true), tok.span)),
                     "false" => Ok(Expr::Literal(Literal::Bool(false), tok.span)),
                     "null" => Ok(Expr::Literal(Literal::Null, tok.span)),
+                    "super" => Err(ParseError::fatal(
+                        "当前版本尚不支持 super 关键字（父类成员访问）",
+                        tok.span,
+                    )),
                     "and" | "or" => Err(ParseError::new(
                         format!("'{}' 前面缺少左操作数", name),
                         tok.span,
@@ -1533,6 +1636,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_parenthesized_content(&mut self, open_span: Span) -> Result<Expr, ParseError> {
+        let _guard = self.depth_guard(open_span)?;
         if self.is_ident("capture") {
             self.advance();
             let pipe = self.parse_pipeline(CaptureMode::Capture)?;
@@ -1602,10 +1706,13 @@ impl<'a> Parser<'a> {
             // the content as an inline command (e.g. `(fact 5)` or
             // `(user.greet "Bob")`) whose last_value becomes the expression value.
             let save = self.pos;
-            if let Ok(expr) = self.parse_expression() {
-                if matches!(self.peek_kind(), TokenKind::RParen) {
-                    return Ok(expr);
-                }
+            match self.parse_expression() {
+                Ok(expr) if matches!(self.peek_kind(), TokenKind::RParen) => return Ok(expr),
+                Ok(_) => {}
+                // Fatal diagnostics (depth budget, unsupported features) must
+                // not be rolled back to an inline command parse.
+                Err(e) if e.fatal => return Err(e),
+                Err(_) => {}
             }
             self.pos = save;
             let pipe = self.parse_pipeline(CaptureMode::None)?;
@@ -1615,6 +1722,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_command_substitution(&mut self, open_span: Span) -> Result<CommandLine, ParseError> {
+        let _guard = self.depth_guard(open_span)?;
         self.skip_newlines();
         if self.at_eof() {
             return Err(ParseError::new("$() 内缺少命令", open_span));

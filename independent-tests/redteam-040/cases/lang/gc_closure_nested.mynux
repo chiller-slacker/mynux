@@ -1,0 +1,14 @@
+function outer base:Int {
+    function middle k:Int {
+        function inner n:Int returns:Int {
+            return base + k + n
+        }
+        return inner
+    }
+    return middle
+}
+function main {
+    let mid outer 100
+    let f mid 10
+    echo "nested:" (f 1)
+}

@@ -815,3 +815,231 @@ fn notfound_is_rescued_by_or_but_bare_still_errors() {
     assert_eq!(err.code, 127);
     assert_eq!(err.cli_code, 127);
 }
+
+// ----------------------------------------------------------------------
+// New standard library: text conversions, collections, math, time, random
+// ----------------------------------------------------------------------
+
+#[test]
+fn std_text_conversions_produce_text() {
+    let mut rt = gc_runtime();
+    let src = r#"
+import std.text
+function main {
+    let t true
+    let f false
+    echo (text.from_int 42)
+    echo (text.from_int (-17))
+    echo (text.from_float 2.5)
+    echo (text.from_bool $t)
+    echo (text.from_bool $f)
+}
+"#;
+    let outcome = rt.run_source_captured(src, "<std-conv>").unwrap();
+    assert_eq!(outcome.exit_code, 0, "stderr: {}", outcome.stderr);
+    assert_eq!(outcome.stdout, "42\n-17\n2.5\ntrue\nfalse\n");
+}
+
+#[test]
+fn std_text_from_int_rejects_non_int() {
+    let src = "import std.text\nfunction main { echo (text.from_int 2.5) }";
+    let (err, _) = run_captured(src).expect("parses");
+    let err = err.expect("from_int 必须拒绝 Float");
+    assert!(err.message.contains("Int"), "message: {}", err.message);
+    assert_eq!(err.cli_code, 2);
+}
+
+#[test]
+fn std_collections_sort_reverse_slice_return_new_lists() {
+    let mut rt = gc_runtime();
+    let src = r#"
+import std.collections
+function main {
+    let nums collections.list 3 1 4 1 5
+    let srt collections.sort $nums
+    echo "sorted:" $srt
+    echo "original:" $nums
+    let rev collections.reverse $nums
+    echo "reverse:" $rev
+    let sl collections.slice $nums 1 3
+    echo "slice:" $sl
+}
+"#;
+    let outcome = rt.run_source_captured(src, "<std-coll>").unwrap();
+    assert_eq!(outcome.exit_code, 0, "stderr: {}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        "sorted: [1, 1, 3, 4, 5]\noriginal: [3, 1, 4, 1, 5]\nreverse: [5, 1, 4, 1, 3]\nslice: [1, 4]\n"
+    );
+}
+
+#[test]
+fn std_collections_sort_text_and_reject_mixed() {
+    let mut rt = gc_runtime();
+    let src = r#"
+import std.collections
+function main {
+    let words collections.list "banana" "apple" "cherry"
+    echo (collections.sort $words)
+}
+"#;
+    let outcome = rt.run_source_captured(src, "<std-sort-text>").unwrap();
+    assert_eq!(outcome.exit_code, 0, "stderr: {}", outcome.stderr);
+    assert_eq!(outcome.stdout, "[\"apple\", \"banana\", \"cherry\"]\n");
+
+    // Mixed Int/Text is a readable TypeError, not an implicit coercion.
+    let mixed = "import std.collections\nfunction main { echo (collections.sort (collections.list 1 \"a\")) }";
+    let (err, _) = run_captured(mixed).expect("parses");
+    let err = err.expect("mixed list must error");
+    assert!(
+        err.message.contains("类型不一致"),
+        "message: {}",
+        err.message
+    );
+    assert_eq!(err.cli_code, 2);
+
+    // Bool elements are not sortable (bind to variables so they stay Bool).
+    let bools = "import std.collections\nfunction main {\n    let b1 true\n    let b2 false\n    echo (collections.list $b1 $b2)\n}";
+    let mut rt2 = gc_runtime();
+    let probe = rt2.run_source_captured(bools, "<std-bool-probe>").unwrap();
+    assert_eq!(probe.exit_code, 0, "stderr: {}", probe.stderr);
+    assert_eq!(probe.stdout, "[true, false]\n");
+
+    let bool_sort = "import std.collections\nfunction main {\n    let b1 true\n    let b2 false\n    echo (collections.sort (collections.list $b1 $b2))\n}";
+    let (err, _) = run_captured(bool_sort).expect("parses");
+    let err = err.expect("bool list must error");
+    assert!(
+        err.message.contains("Int 或 Text"),
+        "message: {}",
+        err.message
+    );
+}
+
+#[test]
+fn std_collections_slice_validates_range() {
+    let src = r#"
+import std.collections
+function main {
+    let nums collections.list 10 20 30
+    echo (collections.slice $nums 0 3)
+}
+"#;
+    let mut rt = gc_runtime();
+    let outcome = rt.run_source_captured(src, "<std-slice-ok>").unwrap();
+    assert_eq!(outcome.exit_code, 0, "stderr: {}", outcome.stderr);
+    assert_eq!(outcome.stdout, "[10, 20, 30]\n");
+
+    let bad = "import std.collections\nfunction main { echo (collections.slice (collections.list 1 2) 1 5) }";
+    let (err, _) = run_captured(bad).expect("parses");
+    let err = err.expect("out of range slice must error");
+    assert!(err.message.contains("越界"), "message: {}", err.message);
+}
+
+#[test]
+fn std_math_functions_and_type_rules() {
+    let mut rt = gc_runtime();
+    let src = r#"
+import std.math
+function main {
+    echo (math.abs (-12))
+    echo (math.abs 12)
+    echo (math.abs (-3.5))
+    echo (math.max 3 9)
+    echo (math.min 3 9)
+    echo (math.max 1.5 2.5)
+    echo (math.sqrt 16)
+    echo (math.sqrt 0.25)
+    echo (math.floor 3.7)
+    echo (math.floor (-3.2))
+    echo (math.floor 7)
+}
+"#;
+    let outcome = rt.run_source_captured(src, "<std-math>").unwrap();
+    assert_eq!(outcome.exit_code, 0, "stderr: {}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        "12\n12\n3.5\n9\n3\n2.5\n4.0\n0.5\n3\n-4\n7\n"
+    );
+
+    // Int/Float mixing is rejected explicitly.
+    let mixed = "import std.math\nfunction main { echo (math.max 3 2.5) }";
+    let (err, _) = run_captured(mixed).expect("parses");
+    let err = err.expect("mixed max must error");
+    assert!(err.message.contains("隐式混合"), "message: {}", err.message);
+
+    // Negative sqrt fails with a runtime error.
+    let negsqrt = "import std.math\nfunction main { echo (math.sqrt -4) }";
+    let (err, _) = run_captured(negsqrt).expect("parses");
+    let err = err.expect("negative sqrt must error");
+    assert!(err.message.contains("负数"), "message: {}", err.message);
+}
+
+#[test]
+fn std_time_now_is_monotonic_and_sleep_accepts_int() {
+    let mut rt = gc_runtime();
+    let src = r#"
+import std.time
+function main {
+    let t1 time.now_ms
+    time.sleep_ms 0
+    let t2 time.now_ms
+    echo (t2 >= t1)
+}
+"#;
+    let outcome = rt.run_source_captured(src, "<std-time>").unwrap();
+    assert_eq!(outcome.exit_code, 0, "stderr: {}", outcome.stderr);
+    assert_eq!(outcome.stdout, "true\n");
+
+    let bad = "import std.time\nfunction main { time.sleep_ms (-5) }";
+    let (err, _) = run_captured(bad).expect("parses");
+    let err = err.expect("negative sleep must error");
+    assert!(err.message.contains("负数"), "message: {}", err.message);
+}
+
+#[test]
+fn std_time_sleep_elapses_at_least_requested_ms() {
+    let mut rt = gc_runtime();
+    let src = r#"
+import std.time
+function main {
+    time.sleep_ms 20
+}
+"#;
+    let started = std::time::Instant::now();
+    let outcome = rt.run_source_captured(src, "<std-sleep-elapsed>").unwrap();
+    let elapsed_ms = started.elapsed().as_millis();
+    assert_eq!(outcome.exit_code, 0, "stderr: {}", outcome.stderr);
+    assert!(
+        elapsed_ms >= 20,
+        "sleep_ms 20 仅耗时 {} ms，未达到下限",
+        elapsed_ms
+    );
+}
+
+#[test]
+fn std_random_is_reproducible_and_inclusive() {
+    let mut rt = gc_runtime();
+    let src = r#"
+import std.random
+function main {
+    random.seed 12345
+    let a1 random.rand_int 1 100
+    let a2 random.rand_int 1 100
+    random.seed 12345
+    let b1 random.rand_int 1 100
+    let b2 random.rand_int 1 100
+    echo (a1 == b1 and a2 == b2)
+    random.seed 7
+    let r random.rand_int 5 8
+    echo (r >= 5 and r <= 8)
+}
+"#;
+    let outcome = rt.run_source_captured(src, "<std-random>").unwrap();
+    assert_eq!(outcome.exit_code, 0, "stderr: {}", outcome.stderr);
+    assert_eq!(outcome.stdout, "true\ntrue\n");
+
+    let bad = "import std.random\nfunction main { echo (random.rand_int 9 2) }";
+    let (err, _) = run_captured(bad).expect("parses");
+    let err = err.expect("min > max must error");
+    assert!(err.message.contains("大于上界"), "message: {}", err.message);
+}

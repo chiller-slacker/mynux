@@ -1,0 +1,9 @@
+function main {
+    let max 9223372036854775807
+    let min (-9223372036854775807 - 1)
+    echo "add:" (max + 1)
+    echo "neg:" (-min)
+    echo "div:" (min / -1) "mod:" (min % -1)
+    echo "mul:" (min * 1) "sub:" (min - 1)
+    echo "negmod:" (-17 % 5)
+}

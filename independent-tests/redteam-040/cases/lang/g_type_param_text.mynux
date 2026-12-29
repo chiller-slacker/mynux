@@ -1,0 +1,6 @@
+function greet w:Text returns:Text {
+    return w
+}
+function main {
+    echo (greet 5)
+}

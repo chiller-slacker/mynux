@@ -1,0 +1,18 @@
+import std.collections
+function even n:Int {
+    if n == 0 { return true }
+    return (odd (n - 1))
+}
+function odd n:Int {
+    if n == 0 { return false }
+    return (even (n - 1))
+}
+function main {
+    let l collections.list
+    let i 0
+    while i < 20 {
+        collections.push $l (even i)
+        set i i + 1
+    }
+    echo "len:" (l.len) "last:" (collections.get $l 19)
+}

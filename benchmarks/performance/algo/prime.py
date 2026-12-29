@@ -27,21 +27,43 @@ def count_primes(n):
 
 
 def main():
-    warmup = int(sys.argv[1]) if len(sys.argv) > 1 else 3
-    samples = int(sys.argv[2]) if len(sys.argv) > 2 else 15
-    limit = 2000
+    # argv: warmup samples limit batch
+    warmup = int(sys.argv[1]) if len(sys.argv) > 1 else 5
+    samples = int(sys.argv[2]) if len(sys.argv) > 2 else 30
+    limit = int(sys.argv[3]) if len(sys.argv) > 3 else 10000
+    batch = int(sys.argv[4]) if len(sys.argv) > 4 else 1
 
-    result = count_primes(limit)
+    # Reference result, consumed by the running checksum below (not discarded).
+    expected = count_primes(limit)
+    total = 0
+
+    # Warmup: results are still accumulated so they are not dead code.
     for _ in range(warmup):
-        count_primes(limit)
+        total += count_primes(limit)
 
-    per = []
+    per_call_ms = []
     for _ in range(samples):
         t0 = time.perf_counter_ns()
-        count_primes(limit)
-        per.append((time.perf_counter_ns() - t0) / 1e6)
+        acc = 0
+        for _ in range(batch):
+            acc += count_primes(limit)
+        t1 = time.perf_counter_ns()
+        total += acc
+        per_call_ms.append((t1 - t0) / 1e6 / batch)
 
-    print(json.dumps({"backend": "python", "result": result, "per_run_ms": per}))
+    expected_total = expected * (warmup + samples * batch)
+    ok = total == expected_total
+    print(json.dumps({
+        "backend": "python",
+        "result": expected,
+        "batch": batch,
+        "warmup": warmup,
+        "samples": samples,
+        "checksum": total,
+        "expected_total": expected_total,
+        "ok": ok,
+        "per_run_ms": per_call_ms,
+    }))
 
 
 if __name__ == "__main__":

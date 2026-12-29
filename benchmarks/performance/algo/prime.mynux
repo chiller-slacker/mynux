@@ -31,7 +31,7 @@ function count_primes n:Int returns:Int {
 }
 
 function main {
-    let result (count_primes 2000)
+    let result (count_primes 10000)
     echo "primes:" $result
     return 0
 }

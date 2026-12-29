@@ -1,0 +1,8 @@
+function gcd a:Int b:Int returns:Int {
+    if b == 0 { return a }
+    return (gcd b (a % b))
+}
+
+function main {
+    echo (gcd 48 18)
+}

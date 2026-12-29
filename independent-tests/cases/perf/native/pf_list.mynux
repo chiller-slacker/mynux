@@ -1,0 +1,4 @@
+function main {
+    let xs collections.list 1 2 3
+    echo "len:" (xs.len)
+}

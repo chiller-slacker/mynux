@@ -251,3 +251,149 @@ fn brace_var_expand_glues_to_adjacent_literal() {
     // One argv joining the leading literal, the (empty) expansion and the trailing literal.
     assert_eq!(word.parts.len(), 3);
 }
+
+// The debug build keeps large per-frame debug metadata; the shared test
+// thread's default stack cannot reach the 512-layer budget.  These tests run
+// their parser body on a sized stack purely to exercise the recursion guard.
+// The production acceptance (300 layers rc0, 600 layers rc2 on the default
+// thread stack) is covered by the release CLI golden suite, not by this test
+// thread's stack size.
+fn run_on_test_stack<F, R>(f: F) -> R
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(f)
+        .expect("spawn sized test thread")
+        .join()
+        .expect("join sized test thread")
+}
+
+#[test]
+fn parse_depth_allows_300_nested_parentheses() {
+    run_on_test_stack(|| {
+        let src = format!("echo {}1{}\n", "(".repeat(300), ")".repeat(300));
+        assert!(parse_program(&src).is_ok(), "300 层括号应在解析深度预算内");
+    });
+}
+
+#[test]
+fn parse_depth_rejects_600_nested_parentheses() {
+    let errors = run_on_test_stack(|| {
+        let src = format!("echo {}1{}\n", "(".repeat(600), ")".repeat(600));
+        parse_program(&src).unwrap_err()
+    });
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("嵌套过深（超过 512 层）")),
+        "expected depth-limit diagnostic, got {:?}",
+        errors
+    );
+}
+
+#[test]
+fn parse_depth_rejects_deeply_nested_blocks() {
+    let errors = run_on_test_stack(|| {
+        let mut src = String::from("function main {\n");
+        for _ in 0..600 {
+            src.push_str("if true {\n");
+        }
+        for _ in 0..600 {
+            src.push_str("}\n");
+        }
+        src.push_str("}\n");
+        parse_program(&src).unwrap_err()
+    });
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("嵌套过深（超过 512 层）")),
+        "expected depth-limit diagnostic, got {:?}",
+        errors
+    );
+}
+
+#[test]
+fn parse_depth_rejects_deep_else_if_chain() {
+    let errors = run_on_test_stack(|| {
+        let mut src = String::from("if true { echo 1 }\n");
+        for _ in 0..599 {
+            src.push_str("else if true { echo 1 }\n");
+        }
+        parse_program(&src).unwrap_err()
+    });
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("嵌套过深（超过 512 层）")),
+        "expected depth-limit diagnostic, got {:?}",
+        errors
+    );
+}
+
+#[test]
+fn long_binary_operator_chain_is_left_associative_loop() {
+    // A long additive chain must parse as a loop, not per-term recursion.
+    let src = format!(
+        "let x {}",
+        (0..600).map(|_| "1").collect::<Vec<_>>().join(" + ")
+    );
+    assert!(
+        parse_program(&src).is_ok(),
+        "long binary chain should parse"
+    );
+}
+
+#[test]
+fn parse_accepts_leading_utf8_bom() {
+    // A leading BOM is editor metadata and must not break parsing; both the
+    // program entry and the command-line fragment entry share this rule.
+    let program = parse_program("\u{FEFF}let x 1\n").expect("BOM 开头的程序应解析成功");
+    assert_eq!(program.items.len(), 1);
+    assert!(parse_command_line_fragment("\u{FEFF}echo hi").is_ok());
+}
+
+#[test]
+fn parse_rejects_nul_byte_in_program_and_fragment() {
+    let errors = parse_program("let x 1\0\n").unwrap_err();
+    assert!(
+        errors.iter().any(|e| e.message == "源码包含 NUL 字节"),
+        "expected NUL diagnostic, got {:?}",
+        errors
+    );
+    let frag = parse_command_line_fragment("echo \0 hi");
+    assert!(frag.is_err(), "命令替换片段中的 NUL 也应被拒绝");
+}
+
+#[test]
+fn parse_reports_unsupported_super_async_generics_friendly() {
+    let errors = parse_program("if super { echo \"x\" }\n").unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("当前版本尚不支持 super")),
+        "expected super diagnostic, got {:?}",
+        errors
+    );
+
+    let errors = parse_program("async function f {}\n").unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("当前版本尚不支持 async")),
+        "expected async diagnostic, got {:?}",
+        errors
+    );
+
+    let errors = parse_program("function f<T> {}\n").unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("当前版本尚不支持泛型")),
+        "expected generic diagnostic, got {:?}",
+        errors
+    );
+}

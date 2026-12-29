@@ -1,0 +1,6 @@
+function main {
+    let a true
+    let b false
+    echo (a and b)
+    echo (not b)
+}

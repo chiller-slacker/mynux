@@ -74,6 +74,11 @@ pub struct Runtime {
     /// Temporary managed roots: for-loop snapshots, match subjects, and other
     /// values that must survive across body safe points.
     pub(crate) managed_roots: Vec<Value>,
+    /// Last `time.now_ms()` result, kept so successive calls stay
+    /// monotonically non-decreasing even if the system clock steps back.
+    pub(crate) last_now_ms: i64,
+    /// Deterministic non-cryptographic PRNG backing `std.random`.
+    pub(crate) rng: mynux_std::random::Rng,
 }
 
 impl Runtime {
@@ -119,6 +124,8 @@ impl Runtime {
             current_file: None,
             active_envs: Vec::new(),
             managed_roots: Vec::new(),
+            last_now_ms: 0,
+            rng: mynux_std::random::Rng::new(mynux_std::random::DEFAULT_SEED),
             _arena,
         }
     }
@@ -319,6 +326,7 @@ impl Runtime {
                 Err(vec![mynux_parser::ParseError {
                     message: e.message,
                     span: Default::default(),
+                    fatal: false,
                 }])
             }
         }

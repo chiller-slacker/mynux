@@ -1,0 +1,6 @@
+function main {
+    let a collections.list 1
+    collections.push $a $a
+    echo "list-eq:" (a == a) "len:" (a.len)
+    echo "list:" $a
+}

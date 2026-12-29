@@ -74,6 +74,16 @@ pub struct LexError {
 
 pub fn lex(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
     let mut lx = Lexer::new(src);
+    // NUL bytes are not legal Mynux source.  Reject them up front so the
+    // diagnostic is identical on every platform and every entry point that
+    // shares this frontend, instead of surfacing as a stray Symbol token.
+    if src.as_bytes().contains(&0u8) {
+        lx.errors.push(LexError {
+            message: "源码包含 NUL 字节".into(),
+            span: Span::new(0, 0, 1, 1),
+        });
+        return Err(lx.errors);
+    }
     let tokens = lx.run();
     if lx.errors.is_empty() {
         Ok(tokens)
@@ -145,6 +155,11 @@ impl<'a> Lexer<'a> {
     }
 
     fn run(&mut self) -> Vec<Token> {
+        // Accept a single leading UTF-8 BOM (U+FEFF); it is editor metadata,
+        // not source syntax, and must not reach the parser as a stray symbol.
+        if self.pos == 0 && self.peek() == Some('\u{FEFF}') {
+            self.bump();
+        }
         while let Some(ch) = self.peek() {
             match ch {
                 ' ' | '\t' | '\r' => {

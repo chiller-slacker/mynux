@@ -14,7 +14,16 @@ use crate::eval::{arg_as_bool, arg_as_int, arg_as_text, arg_as_text_strict, requ
 use crate::value::*;
 use crate::Runtime;
 
-pub const STD_MODULES: &[&str] = &["fs", "text", "collections", "json", "process"];
+pub const STD_MODULES: &[&str] = &[
+    "fs",
+    "text",
+    "collections",
+    "json",
+    "process",
+    "math",
+    "time",
+    "random",
+];
 
 pub fn is_std_module(name: &str) -> bool {
     STD_MODULES.contains(&name)
@@ -33,14 +42,28 @@ pub fn std_module_exports(name: &str) -> Option<HashMap<String, Value>> {
             "cwd",
         ],
         "text" => &[
-            "lines", "split", "trim", "join", "lower", "upper", "contains", "replace", "len",
+            "lines",
+            "split",
+            "trim",
+            "join",
+            "lower",
+            "upper",
+            "contains",
+            "replace",
+            "len",
+            "from_int",
+            "from_float",
+            "from_bool",
         ],
         "collections" => &[
             "len", "keys", "values", "has", "get", "set", "push", "pop", "range", "list", "map",
-            "unique",
+            "unique", "sort", "reverse", "slice",
         ],
         "json" => &["parse", "stringify"],
         "process" => &["capture", "run", "spawn"],
+        "math" => &["abs", "max", "min", "sqrt", "floor"],
+        "time" => &["now_ms", "sleep_ms"],
+        "random" => &["seed", "rand_int"],
         _ => return None,
     };
     let mut map = HashMap::new();
@@ -308,6 +331,36 @@ impl Runtime {
                 let s = arg_as_text_strict(&args[0], "text.len 文本")?;
                 Ok(Value::Int(mynux_std::text::len(&s) as i64))
             }
+            ("text", "from_int") => {
+                require_argc(name, &args, 1)?;
+                match &args[0].value {
+                    Value::Int(i) => Ok(Value::text(i.to_string())),
+                    other => Err(RuntimeError::type_error(format!(
+                        "text.from_int 需要 Int，实际为 {}",
+                        other.type_name()
+                    ))),
+                }
+            }
+            ("text", "from_float") => {
+                require_argc(name, &args, 1)?;
+                match &args[0].value {
+                    Value::Float(f) => Ok(Value::text(crate::value::format_float(*f))),
+                    other => Err(RuntimeError::type_error(format!(
+                        "text.from_float 需要 Float，实际为 {}",
+                        other.type_name()
+                    ))),
+                }
+            }
+            ("text", "from_bool") => {
+                require_argc(name, &args, 1)?;
+                match &args[0].value {
+                    Value::Bool(b) => Ok(Value::text(if *b { "true" } else { "false" })),
+                    other => Err(RuntimeError::type_error(format!(
+                        "text.from_bool 需要 Bool，实际为 {}",
+                        other.type_name()
+                    ))),
+                }
+            }
 
             // ---------------- collections ----------------
             ("collections", "len") => {
@@ -523,6 +576,255 @@ impl Runtime {
                         other.type_name()
                     ))),
                 }
+            }
+            ("collections", "sort") => {
+                require_argc(name, &args, 1)?;
+                let items = match &args[0].value {
+                    Value::List(l) => l.borrow().clone(),
+                    other => {
+                        return Err(RuntimeError::type_error(format!(
+                            "collections.sort 需要 List，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                if !items.is_empty() {
+                    let first = &items[0];
+                    match first {
+                        Value::Int(_) | Value::Text(_) => {}
+                        other => {
+                            return Err(RuntimeError::type_error(format!(
+                                "collections.sort 不支持元素类型 {}，仅支持 Int 或 Text",
+                                other.type_name()
+                            )))
+                        }
+                    }
+                    let first_ty = std::mem::discriminant(first);
+                    for item in items.iter().skip(1) {
+                        if std::mem::discriminant(item) != first_ty {
+                            return Err(RuntimeError::type_error(format!(
+                                "collections.sort 列表元素类型不一致：{} 与 {}，只能对同类型 Int 或 Text 排序",
+                                first.type_name(),
+                                item.type_name()
+                            )));
+                        }
+                    }
+                }
+                // `sort_by` is stable: equal elements keep their original order.
+                let mut out = items;
+                out.sort_by(|a, b| value_compare(a, b).unwrap_or(std::cmp::Ordering::Equal));
+                Ok(Value::list(out))
+            }
+            ("collections", "reverse") => {
+                require_argc(name, &args, 1)?;
+                match &args[0].value {
+                    Value::List(l) => {
+                        let out: Vec<Value> = l.borrow().iter().rev().cloned().collect();
+                        Ok(Value::list(out))
+                    }
+                    other => Err(RuntimeError::type_error(format!(
+                        "collections.reverse 需要 List，实际为 {}",
+                        other.type_name()
+                    ))),
+                }
+            }
+            ("collections", "slice") => {
+                require_argc(name, &args, 3)?;
+                let items = match &args[0].value {
+                    Value::List(l) => l.borrow().clone(),
+                    other => {
+                        return Err(RuntimeError::type_error(format!(
+                            "collections.slice 需要 List，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                let start = match &args[1].value {
+                    Value::Int(i) => *i,
+                    other => {
+                        return Err(RuntimeError::type_error(format!(
+                            "collections.slice 起点需要 Int，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                let end = match &args[2].value {
+                    Value::Int(i) => *i,
+                    other => {
+                        return Err(RuntimeError::type_error(format!(
+                            "collections.slice 终点需要 Int，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                let n = items.len() as i64;
+                if start < 0 || end < 0 || start > end || end > n {
+                    return Err(RuntimeError::new(format!(
+                        "collections.slice 切片范围 [{}, {}) 越界（列表长度 {}）",
+                        start,
+                        end,
+                        items.len()
+                    )));
+                }
+                let out: Vec<Value> = items[start as usize..end as usize].to_vec();
+                Ok(Value::list(out))
+            }
+
+            // ---------------- math ----------------
+            ("math", "abs") => {
+                require_argc(name, &args, 1)?;
+                match &args[0].value {
+                    Value::Int(i) => Ok(Value::Int(mynux_std::math::abs_int(*i))),
+                    Value::Float(f) => Ok(Value::Float(mynux_std::math::abs_float(*f))),
+                    other => Err(RuntimeError::type_error(format!(
+                        "math.abs 需要 Int 或 Float，实际为 {}",
+                        other.type_name()
+                    ))),
+                }
+            }
+            ("math", "max") | ("math", "min") => {
+                require_argc(name, &args, 2)?;
+                match (&args[0].value, &args[1].value) {
+                    (Value::Int(a), Value::Int(b)) => Ok(Value::Int(if name == "max" {
+                        mynux_std::math::max_int(*a, *b)
+                    } else {
+                        mynux_std::math::min_int(*a, *b)
+                    })),
+                    (Value::Float(a), Value::Float(b)) => Ok(Value::Float(if name == "max" {
+                        mynux_std::math::max_float(*a, *b)
+                    } else {
+                        mynux_std::math::min_float(*a, *b)
+                    })),
+                    (Value::Int(_), Value::Float(_)) | (Value::Float(_), Value::Int(_)) => {
+                        Err(RuntimeError::type_error(format!(
+                            "math.{} 不允许 Int 与 Float 隐式混合，实际为 {} 与 {}",
+                            name,
+                            args[0].value.type_name(),
+                            args[1].value.type_name()
+                        )))
+                    }
+                    (x, y) => Err(RuntimeError::type_error(format!(
+                        "math.{} 需要 Int 或 Float，实际为 {} 与 {}",
+                        name,
+                        x.type_name(),
+                        y.type_name()
+                    ))),
+                }
+            }
+            ("math", "sqrt") => {
+                require_argc(name, &args, 1)?;
+                let x = match &args[0].value {
+                    Value::Int(i) => *i as f64,
+                    Value::Float(f) => *f,
+                    other => {
+                        return Err(RuntimeError::type_error(format!(
+                            "math.sqrt 需要 Int 或 Float，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                if x < 0.0 {
+                    return Err(RuntimeError::new(format!(
+                        "math.sqrt 参数为负数 {}，实数平方根不存在",
+                        x
+                    )));
+                }
+                Ok(Value::Float(mynux_std::math::sqrt(x)))
+            }
+            ("math", "floor") => {
+                require_argc(name, &args, 1)?;
+                match &args[0].value {
+                    Value::Int(i) => Ok(Value::Int(*i)),
+                    Value::Float(f) => mynux_std::math::floor_int(*f)
+                        .map(Value::Int)
+                        .map_err(RuntimeError::new),
+                    other => Err(RuntimeError::type_error(format!(
+                        "math.floor 需要 Int 或 Float，实际为 {}",
+                        other.type_name()
+                    ))),
+                }
+            }
+
+            // ---------------- time ----------------
+            ("time", "now_ms") => {
+                require_argc(name, &args, 0)?;
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| RuntimeError::new(format!("time.now_ms 获取系统时间失败: {}", e)))?
+                    .as_millis() as i64;
+                // Keep the sequence monotonically non-decreasing even if the
+                // system clock steps back between two calls.
+                let v = if now > self.last_now_ms {
+                    now
+                } else {
+                    self.last_now_ms
+                };
+                self.last_now_ms = v;
+                Ok(Value::Int(v))
+            }
+            ("time", "sleep_ms") => {
+                require_argc(name, &args, 1)?;
+                let ms = match &args[0].value {
+                    Value::Int(i) => *i,
+                    other => {
+                        return Err(RuntimeError::type_error(format!(
+                            "time.sleep_ms 需要 Int，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                if ms < 0 {
+                    return Err(RuntimeError::new(format!(
+                        "time.sleep_ms 休眠毫秒数不能为负数: {}",
+                        ms
+                    )));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+                Ok(Value::Null)
+            }
+
+            // ---------------- random ----------------
+            ("random", "seed") => {
+                require_argc(name, &args, 1)?;
+                let s = match &args[0].value {
+                    Value::Int(i) => *i,
+                    other => {
+                        return Err(RuntimeError::type_error(format!(
+                            "random.seed 需要 Int，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                self.rng.seed(s);
+                Ok(Value::Null)
+            }
+            ("random", "rand_int") => {
+                require_argc(name, &args, 2)?;
+                let min = match &args[0].value {
+                    Value::Int(i) => *i,
+                    other => {
+                        return Err(RuntimeError::type_error(format!(
+                            "random.rand_int 下界需要 Int，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                let max = match &args[1].value {
+                    Value::Int(i) => *i,
+                    other => {
+                        return Err(RuntimeError::type_error(format!(
+                            "random.rand_int 上界需要 Int，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                if min > max {
+                    return Err(RuntimeError::new(format!(
+                        "random.rand_int 下界 {} 大于上界 {}",
+                        min, max
+                    )));
+                }
+                Ok(Value::Int(self.rng.next_i64(min, max)))
             }
 
             // ---------------- json ----------------

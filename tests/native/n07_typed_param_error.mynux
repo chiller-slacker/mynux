@@ -1,0 +1,7 @@
+function identity x:Int returns:Int {
+    return x
+}
+function main {
+    echo (identity "bad")
+    return 0
+}

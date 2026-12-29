@@ -1,0 +1,25 @@
+[package]
+name = "mynux-native"
+version.workspace = true
+edition = "2021"
+description = "Genuine native (Cranelift JIT) backend that lowers the proven Int/Bool/Text bytecode subset produced by mynux-vm"
+
+[lib]
+name = "mynux_native"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mynux-native-run"
+path = "src/bin/runner.rs"
+
+[dependencies]
+# Layered pipeline: source -> parser -> AST -> mynux-vm bytecode -> this native backend.
+# The native backend lowers VmProgram/Chunk/Op only; it never translates AST straight to machine code.
+mynux-ast = { path = "../mynux-ast" }
+mynux-parser = { path = "../mynux-parser" }
+mynux-vm = { path = "../mynux-vm" }
+cranelift-codegen = "0.139.1"
+cranelift-module = "0.139.1"
+cranelift-jit = "0.139.1"
+cranelift-frontend = "0.139.1"
+libc = "0.2"

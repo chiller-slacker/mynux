@@ -1,0 +1,9 @@
+function main {
+    let x 5
+    if x > 2 { echo "branch-yes" } else { echo "branch-no" }
+    echo "and:" ((x > 1) and (x < 10))
+    echo "eq:" (x == 5) "ne:" (x != 6)
+    let y 0
+    while y < 3 { set y y + 1 }
+    echo "while:" $y
+}

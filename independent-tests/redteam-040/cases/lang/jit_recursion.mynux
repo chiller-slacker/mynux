@@ -1,0 +1,15 @@
+function fact n:Int returns:Int {
+    if n <= 1 { return 1 }
+    return n * (fact (n - 1))
+}
+function gcd a:Int b:Int returns:Int {
+    if b == 0 { return a }
+    return (gcd b (a % b))
+}
+function fib n:Int returns:Int {
+    if n < 2 { return n }
+    return (fib (n - 1)) + (fib (n - 2))
+}
+function main {
+    echo "fact:" (fact 7) "gcd:" (gcd 48 18) "fib:" (fib 12)
+}

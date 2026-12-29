@@ -1,0 +1,5 @@
+function main {
+    let a 1000000
+    let b 1000000
+    echo (a * b)
+}
