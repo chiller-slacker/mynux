@@ -71,8 +71,7 @@ function main {
 pub const ALLOC_N: i64 = 2000;
 
 /// Object allocation: construct N `Counter` instances retained in a list.
-/// Only the tree-walk backend supports `class`/`List`; the VM variant is
-/// skipped (recorded, not failed).
+/// VM 的类/对象路径本波未在该基准中验证，VM 变体按约定跳过（记录，不失败）。
 pub const ALLOC_OBJECT_SRC: &str = r#"
 import std.collections
 
@@ -87,7 +86,7 @@ class Counter {
 }
 
 function main {
-    let items (collections.list)
+    let items collections.list 0
     let i 0
     let n 2000
     while i < n {
@@ -101,11 +100,13 @@ function main {
 "#;
 
 /// List allocation: push N integers into a fresh list.
+/// 注：零参 `collections.list` 在 let RHS 会被解析为成员取值而非命令调用，
+/// 这里带一个占位元素，与 VM 可分派的命令形态一致（v34 fixture 同款写法）。
 pub const ALLOC_LIST_SRC: &str = r#"
 import std.collections
 
 function main {
-    let items (collections.list)
+    let items collections.list 0
     let i 0
     let n 2000
     while i < n {
@@ -500,11 +501,11 @@ pub fn run_all(cfg: &BenchConfig) -> Vec<Metric> {
         "pure-compute",
         "bytecode-vm",
         "ms",
-        "VM 暂不支持 class/对象，按约定跳过而非失败。",
+        "VM 已支持 class/构造器/方法调用；执行失败时按约定跳过而非失败。",
     );
     match collect(cfg.samples, cfg.warmup, || run_vm_once(ALLOC_OBJECT_SRC)) {
         Ok(s) => m.samples = s,
-        Err(e) => m.skip(format!("VM 不支持 class/对象: {e}")),
+        Err(e) => m.skip(format!("VM 执行失败: {e}")),
     }
     metrics.push(m);
 
@@ -530,11 +531,11 @@ pub fn run_all(cfg: &BenchConfig) -> Vec<Metric> {
         "pure-compute",
         "bytecode-vm",
         "ms",
-        "VM 暂不支持 List，按约定跳过而非失败。",
+        "VM 已支持 List/MakeList/push；执行失败时按约定跳过而非失败。",
     );
     match collect(cfg.samples, cfg.warmup, || run_vm_once(ALLOC_LIST_SRC)) {
         Ok(s) => m.samples = s,
-        Err(e) => m.skip(format!("VM 不支持 List: {e}")),
+        Err(e) => m.skip(format!("VM 执行失败: {e}")),
     }
     metrics.push(m);
 

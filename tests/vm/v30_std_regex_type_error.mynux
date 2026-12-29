@@ -1,0 +1,21 @@
+import std.regex
+
+function main {
+    try {
+        echo (regex.is_match 123 "abc")
+    } catch e {
+        echo "err-type:" $e.message
+    }
+
+    try {
+        echo (regex.find "x" 1)
+    } catch e {
+        echo "err-type2:" $e.message
+    }
+
+    try {
+        echo (regex.is_match "[a-z" "abc")
+    } catch e {
+        echo "err-bad-pattern-code:" $e.code
+    }
+}

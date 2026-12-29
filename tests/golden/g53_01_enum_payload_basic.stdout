@@ -1,0 +1,5 @@
+Result.Ok(42)
+Result.Err("boom")
+got: 42
+err: boom
+eq: true false

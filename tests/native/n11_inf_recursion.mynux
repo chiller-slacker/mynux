@@ -1,0 +1,8 @@
+function loop returns:Int {
+    return (loop)
+}
+
+function main {
+    loop
+    return 0
+}

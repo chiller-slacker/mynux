@@ -1,0 +1,6 @@
+import std.json
+import std.collections
+
+function main {
+    echo (json.parse (collections.list 1 2))
+}

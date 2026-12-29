@@ -1,15 +1,20 @@
 //! Tree-walking interpreter and command runtime for Mynux 0.3.
 
+mod async_runtime;
+mod ast_clone;
 mod commands;
 pub mod diagnostics;
 pub mod error;
 mod eval;
 mod gc;
 pub mod glob;
-pub mod session;
+pub mod observer;
+mod session;
 mod stdmod;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod slow_diag;
 pub mod value;
 
 use std::collections::HashMap;
@@ -18,7 +23,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub use diagnostics::{render_error, ErrorCategory, SourceRegistry, StackFrame};
+pub use async_runtime::{AsyncRuntime, AsyncTask, Poll, TaskState};
 pub use error::{Diagnostic, RuntimeError};
+pub use observer::{ObsFrame, ObsStopReason, RuntimeObserver};
 pub use session::Session;
 pub use value::{
     env_assign, env_define, env_get, env_public_exports, new_env, Binding, BindingKind, ClassValue,
@@ -30,6 +37,15 @@ use mynux_ast::Program;
 use mynux_gc::{ArenaGuard, GcStats, ObjectId};
 use mynux_parser::parse_program;
 use mynux_resolver::PathIndex;
+
+use crate::commands::CmdArg;
+use crate::value::FutureHandle;
+
+/// One queued async body: executes the captured function call against the
+/// runtime and returns the produced value (or propagates its error).
+type AsyncBody = Box<
+    dyn FnOnce(&mut Runtime, u64) -> Result<Value, RuntimeError> + 'static,
+>;
 
 pub struct IoCtx {
     pub out: Vec<u8>,
@@ -79,7 +95,51 @@ pub struct Runtime {
     pub(crate) last_now_ms: i64,
     /// Deterministic non-cryptographic PRNG backing `std.random`.
     pub(crate) rng: mynux_std::random::Rng,
+    /// Registry of live `std.net` handles (listeners and streams).  Owned by
+    /// this runtime: dropping the runtime drops the map and closes every OS
+    /// socket through the handle's `Drop` impl; no socket is held globally.
+    pub(crate) net_handles: std::collections::HashMap<i64, mynux_std::net::NetHandle>,
+    /// Next handle id handed out by [`Self::net_register`].
+    pub(crate) next_net_handle: i64,
+    /// Executed statement/back-edge step counter for the run backend.
+    ///
+    /// Mirrors the VM instruction-step budget (ISS-P0-04): a runaway loop must
+    /// terminate in bounded time instead of hanging the process.
+    pub(crate) steps: u64,
+    /// Step budget for the run backend; aligned with the VM default
+    /// (`mynux-vm` DEFAULT_MAX_STEPS = 10_000_000).
+    pub(crate) max_steps: u64,
+    /// Cooperative async task table (0.5 wave2 runtime foundation).
+    pub(crate) async_tasks: crate::async_runtime::AsyncRuntime,
+    /// Runnable async bodies waiting for the cooperative scheduler (FIFO).
+    async_ready: std::collections::VecDeque<(u64, AsyncBody)>,
+    /// Task currently executing its body, if any.
+    current_task: Option<u64>,
+    /// The object bound to `self` in the currently executing method, if any.
+    /// Used to resolve `super` to the enclosing class's parent.
+    pub(crate) current_self: Option<Value>,
+    /// The class that declares the currently executing method.  `super`
+    /// resolves against this class's ancestor chain (not the dynamic type
+    /// of `self`), so an inherited method still reaches its own ancestors.
+    pub(crate) current_method_class: Option<Rc<ClassValue>>,
+    /// Attached runtime observer (debugger / profiler); `None` by default.
+    /// No-op hot path: only a single `Option` check when detached.
+    pub(crate) observer: Option<Box<dyn RuntimeObserver>>,
 }
+
+/// Default run-backend step budget.
+///
+/// Conceptually aligned with the VM instruction-step limit (`mynux-vm`
+/// `DEFAULT_MAX_STEPS = 10_000_000`).  The run backend is a tree-walker: one
+/// "step" here is one executed statement, which is coarser and far slower than
+/// a VM instruction, so the debug default is tuned to a value that lets the
+/// tightest runaway loop exit within ~5 s instead of hanging; release builds
+/// and the VM use the larger instruction-aligned budget.  The constant is
+/// exposed so tests / a future CLI flag can override it via
+/// [`Self::set_max_steps`].
+pub const DEFAULT_MAX_STEPS: u64 = 2_500_000;
+/// Reference VM instruction budget this run-side budget corresponds to.
+pub const VM_REFERENCE_MAX_STEPS: u64 = 10_000_000;
 
 impl Runtime {
     pub fn new(main_path: PathBuf) -> Self {
@@ -126,6 +186,16 @@ impl Runtime {
             managed_roots: Vec::new(),
             last_now_ms: 0,
             rng: mynux_std::random::Rng::new(mynux_std::random::DEFAULT_SEED),
+            net_handles: std::collections::HashMap::new(),
+            next_net_handle: 1,
+            steps: 0,
+            max_steps: DEFAULT_MAX_STEPS,
+            async_tasks: crate::async_runtime::AsyncRuntime::new(),
+            async_ready: std::collections::VecDeque::new(),
+            current_task: None,
+            current_self: None,
+            current_method_class: None,
+            observer: None,
             _arena,
         }
     }
@@ -249,6 +319,11 @@ impl Runtime {
                 roots.push(id);
             }
         }
+        for v in self.async_tasks.root_values() {
+            if let Some(id) = gc::value_id(&v) {
+                roots.push(id);
+            }
+        }
         roots
     }
 
@@ -270,6 +345,272 @@ impl Runtime {
     /// Restore the managed-root list to a previous length.
     pub(crate) fn restore_managed(&mut self, len: usize) {
         self.managed_roots.truncate(len);
+    }
+
+    /// Override the run-backend step budget (tests / future CLI flag).
+    pub fn set_max_steps(&mut self, max: u64) {
+        self.max_steps = max;
+    }
+
+    /// Attach a runtime observer (debugger / profiler). Replaces any previous one.
+    pub fn set_observer(&mut self, observer: Box<dyn RuntimeObserver>) {
+        self.observer = Some(observer);
+    }
+
+    /// Detach and return the attached observer, if any.
+    pub fn take_observer(&mut self) -> Option<Box<dyn RuntimeObserver>> {
+        self.observer.take()
+    }
+
+    /// Emit a statement-line event to the attached observer (no-op when detached).
+    pub(crate) fn obs_line(&mut self, line: u32) {
+        if let Some(o) = self.observer.as_mut() {
+            let src = self.current_file.clone().unwrap_or_default();
+            o.on_line(&src, line);
+        }
+    }
+
+    /// Emit a function-entry event to the attached observer (no-op when detached).
+    pub(crate) fn obs_call(&mut self, name: &str, line: u32, col: u32) {
+        if let Some(o) = self.observer.as_mut() {
+            o.on_call(name, line, col);
+        }
+    }
+
+    /// Emit a function-exit event to the attached observer (no-op when detached).
+    pub(crate) fn obs_return(&mut self, name: &str) {
+        if let Some(o) = self.observer.as_mut() {
+            o.on_return(name);
+        }
+    }
+
+    /// Current user-function call stack as read-only frame snapshots, top first.
+    ///
+    /// Sourced from the diagnostic frame stack; does not mutate interpreter state.
+    /// The debugger consumes this at a stop point to build `stackTrace` frames.
+    pub fn debug_stack_frames(&self) -> Vec<ObsFrame> {
+        let mut frames: Vec<ObsFrame> = self
+            .diag_snapshot()
+            .into_iter()
+            .map(|f| ObsFrame {
+                function: f.function,
+                line: f.span.line,
+                col: f.span.col,
+                source: f.file,
+            })
+            .collect();
+        frames.reverse();
+        frames
+    }
+
+    /// Emit a stop event to the attached observer (no-op when detached).
+    pub(crate) fn obs_stop(&mut self, reason: ObsStopReason) {
+        if self.observer.is_some() {
+            let frames = self.debug_stack_frames();
+            if let Some(o) = self.observer.as_mut() {
+                o.on_stop(reason, &frames);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Async / future facade (evaluator wiring lands with the A frontend round)
+    // ------------------------------------------------------------------
+
+    /// Spawn a new async task; returns its task id.  A `Some` value marks an
+    /// already-resolved future.
+    pub fn async_spawn(&mut self, value: Option<Value>) -> u64 {
+        self.async_tasks.spawn(value)
+    }
+
+    /// Await a task from the optional current task; see [`AsyncRuntime::await_task`].
+    pub fn async_await(
+        &mut self,
+        target: u64,
+        current: Option<u64>,
+    ) -> Result<Poll, RuntimeError> {
+        self.async_tasks.await_task(target, current)
+    }
+
+    /// Resolve a pending task with a result value.
+    pub fn async_complete(&mut self, id: u64, value: Value) -> Result<(), RuntimeError> {
+        self.async_tasks.complete(id, value)
+    }
+
+    /// Resolve a pending task with an error; await propagates it.
+    pub fn async_fail(&mut self, id: u64, err: RuntimeError) -> Result<(), RuntimeError> {
+        self.async_tasks.fail(id, err)
+    }
+
+    /// Cancel a pending task and wake its waiters.
+    pub fn async_cancel(&mut self, id: u64) -> Result<(), RuntimeError> {
+        self.async_tasks.cancel(id)
+    }
+
+    /// Language-facing cancel.
+    ///
+    /// Returns `true` when this call cancelled a task that was still
+    /// `Pending`; `false` when the task was already terminal (`Ready` /
+    /// `Failed` / `Cancelled`) and was left untouched.  A still-queued body
+    /// is detached from the ready queue first so the cancelled task's body
+    /// never executes.  An unknown task id remains a hard runtime error.
+    pub(crate) fn async_cancel_bool(&mut self, id: u64) -> Result<bool, RuntimeError> {
+        if self.async_tasks.state(id) == Some(TaskState::Pending) {
+            self.detach_ready(id);
+        }
+        self.async_tasks.cancel_bool(id)
+    }
+
+    /// Remove a queued async body from the FIFO ready queue without running it.
+    fn detach_ready(&mut self, id: u64) {
+        self.async_ready.retain(|(tid, _)| *tid != id);
+    }
+
+    /// Spawn an `async function` call as a cooperative task and return its
+    /// Future handle immediately.  The captured function closure, self value
+    /// and argument values are registered as GC roots for the task's lifetime.
+    pub(crate) fn async_spawn_call(
+        &mut self,
+        fv: &Rc<FunctionValue>,
+        args: Vec<CmdArg>,
+        self_val: Option<Value>,
+        caller_env: &Env,
+    ) -> Result<Value, RuntimeError> {
+        let mut captured: Vec<Value> = vec![Value::Function(fv.clone())];
+        if let Some(sv) = &self_val {
+            captured.push(sv.clone());
+        }
+        captured.extend(args.iter().map(|a| a.value.clone()));
+
+        let id = self.async_tasks.spawn_with(None, captured);
+
+        let fv = fv.clone();
+        let env = caller_env.clone();
+        let args = args.clone();
+        let sv = self_val.clone();
+        let body: AsyncBody = Box::new(move |rt, _tid| rt.call_sync_body(&fv, args, sv, &env));
+        self.async_ready.push_back((id, body));
+
+        Ok(Value::Future(Rc::new(FutureHandle { task: id })))
+    }
+
+    /// Run the next queued async body to completion.  Returns `Ok(false)` when
+    /// the ready queue is empty.  A produced value resolves the task Ready; a
+    /// propagated error marks it Failed.
+    pub(crate) fn async_drain_one(&mut self) -> Result<bool, RuntimeError> {
+        let Some((id, body)) = self.async_ready.pop_front() else {
+            return Ok(false);
+        };
+        // Defensive: a body that reached a terminal state (e.g. cancelled
+        // between queue placement and drain) must not run.
+        if matches!(
+            self.async_tasks.state(id),
+            Some(TaskState::Cancelled) | Some(TaskState::Ready) | Some(TaskState::Failed)
+        ) {
+            return Ok(true);
+        }
+        self.current_task = Some(id);
+        let result = body(self, id);
+        self.current_task = None;
+        match result {
+            Ok(v) => {
+                let _ = self.async_tasks.complete(id, v);
+            }
+            Err(e) => {
+                let _ = self.async_tasks.fail(id, e);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Drain every currently queued async body (FIFO) until the ready queue is
+    /// empty.  Used after the main body completes so fire-and-forget async
+    /// side effects still run.  Task-local errors are recorded on the task and
+    /// do not abort the drain.
+    pub(crate) fn async_drain_all(&mut self) -> Result<(), RuntimeError> {
+        while self.async_drain_one()? {
+            self.check_step()?;
+        }
+        Ok(())
+    }
+
+    /// Await a Future handle: poll until Ready/Failed/Cancelled, draining other
+    /// ready cooperative tasks while the target is still pending.  If the
+    /// target remains pending with no other runnable body, the runtime reports
+    /// an ordinary runtime error instead of hanging the caller.
+    pub(crate) fn await_future(&mut self, id: u64) -> Result<Value, RuntimeError> {
+        loop {
+            match self.async_tasks.await_task(id, self.current_task)? {
+                Poll::Ready(v) => return Ok(v),
+                Poll::Failed(e) => return Err(e),
+                Poll::Cancelled(_) => {
+                    return Err(RuntimeError::new("Future 对应的异步任务已取消"))
+                }
+                Poll::Pending(_) => {
+                    self.check_step()?;
+                    if self.async_ready.is_empty() {
+                        return Err(RuntimeError::new(
+                            "异步任务尚未完成，且无其他可推进任务（可能存在未被等待的阻塞 Future）",
+                        ));
+                    }
+                    self.async_drain_one()?;
+                }
+            }
+        }
+    }
+
+    /// Tick one executed statement against the step budget.
+    ///
+    /// Exceeding the budget raises an ordinary runtime error (category
+    /// `Runtime`, `cli_code = 1`, `code = 1`) aligned with the VM step-limit
+    /// contract, so a runaway loop exits bounded instead of hanging.
+    pub(crate) fn check_step(&mut self) -> Result<(), crate::error::RuntimeError> {
+        self.steps += 1;
+        if self.steps > self.max_steps {
+            return Err(crate::error::RuntimeError::new(format!(
+                "run: 执行步数超过上限 {}（当前上限 {}，可用 mynux run --max-steps N 调整；可能存在死循环）",
+                self.steps, self.max_steps
+            )));
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // std.net handle registry
+    // ------------------------------------------------------------------
+
+    /// Register a fresh network handle and return its integer id.
+    pub(crate) fn net_register(&mut self, handle: mynux_std::net::NetHandle) -> i64 {
+        let id = self.next_net_handle;
+        self.next_net_handle += 1;
+        self.net_handles.insert(id, handle);
+        id
+    }
+
+    /// Borrow a registered network handle by id.
+    pub(crate) fn net_get(&self, id: i64) -> Result<&mynux_std::net::NetHandle, RuntimeError> {
+        self.net_handles.get(&id).ok_or_else(|| {
+            RuntimeError::new(format!("网络句柄 {} 不存在或已关闭", id))
+        })
+    }
+
+    /// Mutably borrow a registered network handle by id.
+    pub(crate) fn net_get_mut(
+        &mut self,
+        id: i64,
+    ) -> Result<&mut mynux_std::net::NetHandle, RuntimeError> {
+        self.net_handles.get_mut(&id).ok_or_else(|| {
+            RuntimeError::new(format!("网络句柄 {} 不存在或已关闭", id))
+        })
+    }
+
+    /// Close and remove a network handle.  The socket itself is closed when
+    /// the stored handle is dropped here.
+    pub(crate) fn net_close(&mut self, id: i64) -> Result<(), RuntimeError> {
+        match self.net_handles.remove(&id) {
+            Some(_) => Ok(()),
+            None => Err(RuntimeError::new(format!("网络句柄 {} 不存在或已关闭", id))),
+        }
     }
 
     /// Test-facing: force a full GC collection using the current root set.
@@ -313,11 +654,14 @@ impl Runtime {
         self.io_stack = prev_stack;
         self.current_file = prev_file;
         match result {
-            Ok(code) => Ok(RunOutcome {
-                exit_code: code,
-                stdout: String::from_utf8_lossy(&ctx.out).to_string(),
-                stderr: String::from_utf8_lossy(&ctx.err).to_string(),
-            }),
+            Ok(code) => {
+                self.obs_stop(ObsStopReason::Exited);
+                Ok(RunOutcome {
+                    exit_code: code,
+                    stdout: String::from_utf8_lossy(&ctx.out).to_string(),
+                    stderr: String::from_utf8_lossy(&ctx.err).to_string(),
+                })
+            }
             Err(e) => {
                 let mut err = String::from_utf8_lossy(&ctx.err).to_string();
                 if !err.is_empty() && !err.ends_with('\n') {
@@ -390,7 +734,14 @@ impl Runtime {
         if self.current_file.is_none() {
             self.current_file = Some(self.main_path.to_string_lossy().to_string());
         }
+        // Optional staged profiling (off by default): set `MNUX_RUNTIME_PROFILE=1`
+        // to print eval / main / total wall-clock to stderr.  Does not affect
+        // program output, exit codes, or the default path.
+        let profile = std::env::var("MNUX_RUNTIME_PROFILE").is_ok();
+        let t_total = std::time::Instant::now();
+        let t_eval = std::time::Instant::now();
         let flow = eval::exec_statements(self, &program.items, &env)?;
+        let eval_elapsed = t_eval.elapsed();
         match flow {
             eval::Flow::Normal => {}
             eval::Flow::Exit(code) => return Ok(code),
@@ -416,9 +767,19 @@ impl Runtime {
                     f.def.params.len()
                 )));
             }
+            let t_main = std::time::Instant::now();
             let ret = self.call_function(&f, Vec::new(), None, &env)?;
+            let main_elapsed = t_main.elapsed();
             if let Some(code) = self.pending_exit.take() {
+                if profile {
+                    eprintln!("[mynux-runtime-profile] eval={:?} main={:?} total={:?} steps={}", eval_elapsed, main_elapsed, t_total.elapsed(), self.steps);
+                }
                 return Ok(code);
+            }
+            // Drain fire-and-forget async tasks spawned by `main` before exiting.
+            self.async_drain_all()?;
+            if profile {
+                eprintln!("[mynux-runtime-profile] eval={:?} main={:?} total={:?} steps={}", eval_elapsed, main_elapsed, t_total.elapsed(), self.steps);
             }
             return match ret {
                 Value::Int(i) => Ok((i & 0xff) as i32),
@@ -428,6 +789,10 @@ impl Runtime {
                     other.type_name()
                 ))),
             };
+        }
+        self.async_drain_all()?;
+        if profile {
+            eprintln!("[mynux-runtime-profile] eval={:?} main=n/a total={:?} steps={}", eval_elapsed, t_total.elapsed(), self.steps);
         }
         Ok(self.session.last_status)
     }

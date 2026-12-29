@@ -36,10 +36,10 @@ fn grammar_builds_expression_precedence_in_ast() {
     else {
         panic!("expected expression let");
     };
-    let Expr::Binary(_, BinOp::Add, right, _) = expr else {
+    let Expr::Binary(_, BinOp::Add, ref right, _) = expr else {
         panic!("multiplication must be below top-level addition");
     };
-    assert!(matches!(*right, Expr::Binary(_, BinOp::Mul, _, _)));
+    assert!(matches!(**right, Expr::Binary(_, BinOp::Mul, _, _)));
 }
 
 #[test]
@@ -227,7 +227,10 @@ fn type_alias_falls_back_when_name_shadows_command() {
 }
 
 #[test]
-fn standalone_assignment_is_empty_name_stage() {
+fn standalone_bare_assignment_follows_posix_glued_vs_spaced_contract() {
+    // ISS-P0-05 仲裁：孤立 glued `NAME=value` 保持 shell 变量赋值语义（env-only
+    // 阶段，运行期 EnvAssign）；spaced `NAME = value` 是命令 `NAME` + argv
+    // `=` `value`，二者在解析层都合法，不被解释成语言赋值、不静默绑 Text。
     let stmt = one_stmt("X=hello\n");
     let Stmt::Command { line, .. } = stmt else {
         panic!("expected command, got {stmt:?}")
@@ -236,6 +239,126 @@ fn standalone_assignment_is_empty_name_stage() {
     assert_eq!(stage.name, "");
     assert_eq!(stage.env_prefix.len(), 1);
     assert_eq!(stage.env_prefix[0].name, "X");
+
+    let stmt = one_stmt("X = hello\n");
+    let Stmt::Command { line, .. } = stmt else {
+        panic!("expected command, got {stmt:?}")
+    };
+    let stage = &line.items[0].pipeline.stages[0];
+    assert_eq!(stage.name, "X");
+    let argv: Vec<String> = stage.args.iter().map(|a| match a {
+        Arg::Word(w) => w.literal.clone().unwrap_or_default(),
+        _ => String::new(),
+    }).collect();
+    assert_eq!(argv, vec!["=", "hello"]);
+
+    // An env prefix attached to a real command keeps the zero-rewrite form.
+    let stmt = one_stmt("FOO=hello echo hi\n");
+    let Stmt::Command { line, .. } = stmt else {
+        panic!("expected command, got {stmt:?}")
+    };
+    let stage = &line.items[0].pipeline.stages[0];
+    assert_eq!(stage.name, "echo");
+    assert_eq!(stage.env_prefix.len(), 1);
+    assert_eq!(stage.env_prefix[0].name, "FOO");
+}
+
+#[test]
+fn keywords_cannot_be_bound_names_but_self_receiver_stays_valid() {
+    for src in ["let if 1\n", "const true 1\n", "set if 1\n"] {
+        let err = parse_program(src).unwrap_err();
+        assert!(err.iter().any(|e| e.message.contains("关键字")), "{:?}", err);
+    }
+    // `self.name` member receiver is still legal after `set`.
+    let stmt = one_stmt("set self.name 1\n");
+    assert!(matches!(stmt, Stmt::Set { .. }));
+}
+
+#[test]
+fn declaration_name_keyword_is_fatal_not_command_fallback() {
+    // ISS-P0-06: a keyword in a declaration name position is a fatal grammar
+    // error; it must not roll back to a raw Linux command line.
+    for src in [
+        "function if { return 1 }\n",
+        "class if { field a Text }\n",
+        "interface if { method m }\n",
+        "enum if { A }\n",
+        "type if Int\n",
+    ] {
+        let err = parse_program(src).unwrap_err();
+        assert!(
+            err.iter().any(|e| e.fatal && e.message.contains("关键字")),
+            "{:?}",
+            err
+        );
+    }
+}
+
+#[test]
+fn glued_glob_and_path_words_stay_plain_argv() {
+    // Glued glob/path/pattern words keep the zero-rewrite argv form; only a
+    // space-separated bare arithmetic operator is rejected.
+    let stmt = one_stmt("printf '%s\\n' *.rs /usr %s\n");
+    let Stmt::Command { line, .. } = stmt else {
+        panic!("expected command, got {stmt:?}")
+    };
+    let argv: Vec<String> = line.items[0].pipeline.stages[0]
+        .args
+        .iter()
+        .map(|a| match a {
+            Arg::Word(w) => w.literal.clone().unwrap_or_default(),
+            _ => String::new(),
+        })
+        .collect();
+    assert_eq!(argv, vec!["%s\\n", "*.rs", "/usr", "%s"]);
+}
+
+#[test]
+fn let_bare_unknown_identifier_is_rejected_while_dotted_and_callable_stay() {
+    // `let x hi` — a single bare unknown identifier is a grammar error.
+    let err = parse_program("let x hi\n").unwrap_err();
+    assert!(err.iter().any(|e| e.message.contains("既不是已声明变量")), "{:?}", err);
+    // Dotted member parses as a member expression; a builtin-bearing command
+    // pipeline keeps the fallback. Both must parse instead of rejecting.
+    let _ = one_stmt("let xs collections.list\n");
+    let _ = one_stmt("let x echo hi\n");
+    // `let x` with no right-hand side stays the existing rc=2 contract.
+    assert!(parse_program("let x\n").is_err());
+}
+
+#[test]
+fn bare_star_operator_is_rejected_but_glued_glob_kept() {
+    let err = parse_program("echo (1+2) * 3\n").unwrap_err();
+    assert!(err.iter().any(|e| e.message.contains("裸运算符")), "{:?}", err);
+    // Glued glob `*.rs` keeps the shell argv form.
+    let stmt = one_stmt("echo tests/.tmp/*.rs\n");
+    let Stmt::Command { line, .. } = stmt else {
+        panic!("expected command");
+    };
+    let arg = &line.items[0].pipeline.stages[0].args[0];
+    assert!(matches!(arg, Arg::Word(_)));
+}
+
+#[test]
+fn static_check_flags_missing_return_and_literal_type_mismatch() {
+    let missing = "function f returns:Int {\n    let x 1\n}\n";
+    let prog = parse_program(missing).expect("parses");
+    let diags = static_check_program(&prog);
+    assert!(diags.iter().any(|d| d.kind == "缺少返回值"), "{:?}", diags);
+
+    let mismatch = "function f returns:Text {\n    return 1\n}\n";
+    let prog = parse_program(mismatch).expect("parses");
+    let diags = static_check_program(&prog);
+    assert!(
+        diags.iter().any(|d| d.kind == "返回类型不符"),
+        "{:?}",
+        diags
+    );
+
+    // A matching literal and a plain variable are not statically rejected.
+    let ok = "function f returns:Int {\n    return 1\n}\n";
+    let prog = parse_program(ok).expect("parses");
+    assert!(static_check_program(&prog).is_empty());
 }
 
 #[test]
@@ -269,6 +392,22 @@ where
         .expect("spawn sized test thread")
         .join()
         .expect("join sized test thread")
+}
+
+/// Run on a 1 MiB stack, matching the process main-thread default, so the
+/// test exercises the iterative AST destructor rather than a large test
+/// thread's slack (ISS-P0-02 long left-associative chain teardown).
+fn run_on_main_size_stack<F, R>(f: F) -> R
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    std::thread::Builder::new()
+        .stack_size(1 * 1024 * 1024)
+        .spawn(f)
+        .expect("spawn 1 MiB test thread")
+        .join()
+        .expect("join 1 MiB test thread")
 }
 
 #[test]
@@ -348,6 +487,39 @@ fn long_binary_operator_chain_is_left_associative_loop() {
 }
 
 #[test]
+fn long_additive_chain_drops_on_main_size_stack_without_overflow() {
+    // ISS-P0-02: a 20k-term left-associative chain builds a deep left spine.
+    // Parsing is a loop, and AST destruction must be iterative, so the whole
+    // parse + drop cycle completes on a 1 MiB main-size stack without a stack
+    // overflow.  This mirrors the `check` path's teardown on the default
+    // thread stack.
+    run_on_main_size_stack(|| {
+        let n = 200_000;
+        let src = format!(
+            "let x {}",
+            (1..=n).map(|i| i.to_string()).collect::<Vec<_>>().join(" + ")
+        );
+        let program = parse_program(&src).expect("long additive chain parses");
+        drop(program);
+    });
+}
+
+#[test]
+fn long_member_chain_drops_on_main_size_stack_without_overflow() {
+    // Member access also forms a left spine; cover the Member arm of the
+    // iterative destructor on the same main-size stack.
+    run_on_main_size_stack(|| {
+        let n = 200_000;
+        let src = format!(
+            "let x {}",
+            (0..n).map(|_| "self.field").collect::<Vec<_>>().join(".")
+        );
+        let program = parse_program(&src).expect("long member chain parses");
+        drop(program);
+    });
+}
+
+#[test]
 fn parse_accepts_leading_utf8_bom() {
     // A leading BOM is editor metadata and must not break parsing; both the
     // program entry and the command-line fragment entry share this rule.
@@ -369,31 +541,282 @@ fn parse_rejects_nul_byte_in_program_and_fragment() {
 }
 
 #[test]
-fn parse_reports_unsupported_super_async_generics_friendly() {
+fn parse_reports_unsupported_super_friendly() {
     let errors = parse_program("if super { echo \"x\" }\n").unwrap_err();
     assert!(
         errors
             .iter()
-            .any(|e| e.message.contains("当前版本尚不支持 super")),
+            .any(|e| e.message.contains("super.方法(...)") && !e.message.contains("尚不支持 super")),
         "expected super diagnostic, got {:?}",
         errors
     );
+}
 
-    let errors = parse_program("async function f {}\n").unwrap_err();
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.message.contains("当前版本尚不支持 async")),
-        "expected async diagnostic, got {:?}",
-        errors
-    );
+#[test]
+fn generic_function_class_and_call_parse_to_ast() {
+    let src = "function id<T> x:T returns:T { return x }\nclass Box<T> { field value T }\nlet r id<Int>(1)\n";
+    let prog = parse_program(src).expect("parses");
+    let Stmt::Function(f) = &prog.items[0] else { panic!("function") };
+    assert_eq!(f.type_params.len(), 1);
+    assert_eq!(f.type_params[0].name, "T");
+    assert_eq!(f.params[0].ty.as_deref(), Some("T"));
 
-    let errors = parse_program("function f<T> {}\n").unwrap_err();
+    let Stmt::Class(c) = &prog.items[1] else { panic!("class") };
+    assert_eq!(c.type_params.len(), 1);
+    assert_eq!(c.type_params[0].name, "T");
+
+    let Stmt::Let { value, .. } = &prog.items[2] else { panic!("let") };
+    let pipe = match value {
+        ValueSource::Expr(Expr::InlineCommand(p, _)) => p,
+        ValueSource::Command(p) => p,
+        other => panic!("unexpected let value {other:?}"),
+    };
+    assert_eq!(pipe.stages[0].name, "id");
+    assert_eq!(pipe.stages[0].type_args.len(), 1);
+    assert_eq!(pipe.stages[0].type_args[0].name, "Int");
+}
+
+#[test]
+fn generic_call_site_lt_is_distinguished_from_comparison() {
+    // `f < T` remains a binary comparison, not a generic call list.
+    let stmt = one_stmt("let x f < T\n");
+    let Stmt::Let { value: ValueSource::Expr(expr), .. } = stmt else { panic!("expr let") };
+    assert!(matches!(expr, Expr::Binary(_, BinOp::Lt, _, _)), "got {expr:?}");
+}
+
+#[test]
+fn async_function_flag_and_await_expression_parse() {
+    let src = "async function f {\n    let x await g()\n    return x\n}\n";
+    let prog = parse_program(src).expect("parses");
+    let Stmt::Function(f) = &prog.items[0] else { panic!("function") };
+    assert!(f.is_async, "async flag must be recorded");
+    let Stmt::Let { value: ValueSource::Expr(expr), .. } = &f.body.stmts[0] else { panic!("let") };
+    assert!(matches!(expr, Expr::Await(_, _)), "expected await expr, got {expr:?}");
+}
+
+#[test]
+fn await_outside_async_is_rejected_by_static_check() {
+    let src = "function f {\n    return await g()\n}\n";
+    let prog = parse_program(src).expect("parses");
+    let diags = static_check_program(&prog);
     assert!(
-        errors
-            .iter()
-            .any(|e| e.message.contains("当前版本尚不支持泛型")),
-        "expected generic diagnostic, got {:?}",
-        errors
+        diags.iter().any(|d| d.kind == "await 上下文错误"),
+        "{:?}",
+        diags
     );
+}
+
+#[test]
+fn async_nested_non_async_fn_does_not_inherit_async_context() {
+    let src = "async function outer {\n    function inner { return await g() }\n}\n";
+    let prog = parse_program(src).expect("parses");
+    let diags = static_check_program(&prog);
+    assert!(
+        diags.iter().any(|d| d.kind == "await 上下文错误"),
+        "{:?}",
+        diags
+    );
+}
+
+#[test]
+fn generic_arity_mismatch_is_reported_by_static_check() {
+    let src = "function id<T> x:T returns:T { return x }\nlet r id<Int, Float>(1)\n";
+    let prog = parse_program(src).expect("parses");
+    let diags = static_check_program(&prog);
+    assert!(
+        diags.iter().any(|d| d.kind == "类型实参个数不符"),
+        "{:?}",
+        diags
+    );
+}
+
+#[test]
+fn generic_unknown_type_parameter_is_reported() {
+    let src = "function id<T> x:U returns:T { return x }\n";
+    let prog = parse_program(src).expect("parses");
+    let diags = static_check_program(&prog);
+    assert!(
+        diags.iter().any(|d| d.kind == "未知类型参数"),
+        "{:?}",
+        diags
+    );
+}
+
+#[test]
+fn generic_inference_conflict_is_reported() {
+    let src = "function pair<T> a:T b:T { return a }\nfunction caller { return pair(1, \"x\") }\n";
+    let prog = parse_program(src).expect("parses");
+    let diags = static_check_program(&prog);
+    assert!(
+        diags.iter().any(|d| d.kind == "类型参数推断冲突"),
+        "{:?}",
+        diags
+    );
+}
+
+#[test]
+fn async_and_await_are_not_declaration_names() {
+    let err = parse_program("function async() {}\n").unwrap_err();
+    assert!(err.iter().any(|e| e.message.contains("函数")), "{:?}", err);
+}
+
+#[test]
+fn let_value_command_call_keeps_adjacent_parenthesized_arguments() {
+    // Regression: a module-qualified shell call in the `let` value position
+    // with several adjacent parenthesized argument groups must parse as a
+    // command pipeline (0.4.0-era runtime test `gc_safe_point_preserves...`):
+    //   let outer collections.list (collections.list 1 2) (collections.list 3 4)
+    let stmt = one_stmt("let outer collections.list (collections.list 1 2) (collections.list 3 4)\n");
+    let Stmt::Let {
+        value: ValueSource::Command(pipe),
+        ..
+    } = stmt
+    else {
+        panic!("expected command pipeline let, got {stmt:?}");
+    };
+    let outer = &pipe.stages[0];
+    assert_eq!(outer.name, "collections.list");
+    assert_eq!(outer.args.len(), 2);
+
+    let inner_words = |arg: &Arg| -> Vec<String> {
+        let Arg::Expr(Expr::InlineCommand(inner, _)) = arg else {
+            panic!("expected inline command argument, got {arg:?}");
+        };
+        inner.stages[0]
+            .args
+            .iter()
+            .map(|a| match a {
+                Arg::Word(w) => w.literal.clone().unwrap_or_default(),
+                other => panic!("expected word arg, got {other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(inner_words(&outer.args[0]), vec!["1", "2"]);
+    assert_eq!(inner_words(&outer.args[1]), vec!["3", "4"]);
+}
+
+#[test]
+fn let_value_command_call_rejects_bare_unknown_and_keyword_name() {
+    // The bare-unknown single-identifier and keyword-name contracts stay rc=2.
+    let err = parse_program("let x hi\n").unwrap_err();
+    assert!(
+        err.iter().any(|e| e.message.contains("既不是已声明变量")),
+        "{:?}",
+        err
+    );
+    let err = parse_program("let if 1\n").unwrap_err();
+    assert!(
+        err.iter().any(|e| e.message.contains("关键字 'if'")),
+        "{:?}",
+        err
+    );
+}
+
+// --- WP-FE M1: `extends` dotted module path ---
+#[test]
+fn class_extends_dotted_name_parses_to_ast() {
+    for (src, expected) in [
+        ("class Dog extends Animal {\n  field name Int\n}\n", Some("Animal")),
+        ("class Dog extends utils.Base {\n  field name Int\n}\n", Some("utils.Base")),
+        (
+            "class Dog extends app.utils.Base {\n  field name Int\n}\n",
+            Some("app.utils.Base"),
+        ),
+    ] {
+        let prog = parse_program(src).expect("parse ok");
+        let Stmt::Class(d) = &prog.items[0] else { panic!("class") };
+        assert_eq!(d.extends.as_deref(), expected, "src={}", src);
+        assert_eq!(d.fields.len(), 1, "field swallowed: {}", src);
+        // A module-qualified / external parent must not raise a static diagnostic.
+        assert!(
+            static_check_program(&prog).is_empty(),
+            "static diagnostics for {}: {:?}",
+            src,
+            static_check_program(&prog)
+        );
+    }
+}
+
+#[test]
+fn class_extends_external_parent_is_not_rejected_front_end() {
+    // A parent defined in another module (or not yet visible to this source) is
+    // kept as an external qualified name; the front end must not flatten it,
+    // reject it, or report an "undefined base class" diagnostic. Runtime module
+    // resolution validates that the imported class exists.
+    let src = "class D extends MissingBase {\n  field a Int\n}\n";
+    let prog = parse_program(src).expect("external parent should not be rejected");
+    let Stmt::Class(d) = &prog.items[0] else { panic!("class") };
+    assert_eq!(d.extends.as_deref(), Some("MissingBase"));
+    assert_eq!(d.fields.len(), 1);
+    assert!(static_check_program(&prog).is_empty());
+}
+
+// --- WP-FE M2: generic class declarations and call-site ambiguity ---
+#[test]
+fn class_generic_pair_two_params_and_ctor_param_types_parse() {
+    let src = "class Pair<K, V> {\n  field a K\n  field b V\n  constructor a:K b:V {\n    set self.a a\n    set self.b b\n  }\n}\n";
+    let prog = parse_program(src).expect("pair class parses");
+    let Stmt::Class(c) = &prog.items[0] else { panic!("class") };
+    assert_eq!(c.type_params.len(), 2);
+    assert_eq!(c.type_params[0].name, "K");
+    assert_eq!(c.type_params[1].name, "V");
+    assert_eq!(c.fields.len(), 2);
+    assert_eq!(c.constructor.as_ref().unwrap().params[1].ty.as_deref(), Some("V"));
+}
+
+#[test]
+fn generic_param_declaration_edges_rejected() {
+    // Repeated type parameter, empty `<>` list, and a keyword parameter name
+    // are parse errors.
+    assert!(parse_program("class Box<T, T> { field x T }\n").is_err());
+    assert!(parse_program("function f<> x:Int { return x }\n").is_err());
+    assert!(parse_program("class Box<if> { field x Int }\n").is_err());
+}
+
+#[test]
+fn comparison_expressions_not_misread_as_generic_call() {
+    // `a < b and c > d` must stay a comparison expression.
+    let stmt = one_stmt("let x a < b and c > d\n");
+    let Stmt::Let { value: ValueSource::Expr(e), .. } = stmt else { panic!("expr let") };
+    assert!(matches!(e, Expr::Binary(_, BinOp::And, _, _)), "got {e:?}");
+
+    // No-space `id<5` rolls back to a comparison.
+    let stmt = one_stmt("let x id<5\n");
+    let Stmt::Let { value: ValueSource::Expr(e), .. } = stmt else { panic!("expr let") };
+    assert!(matches!(e, Expr::Binary(_, BinOp::Lt, _, _)), "got {e:?}");
+
+    // `f(a)<g(b)`: call result followed by `<` must not hang or misparse.
+    let _ = one_stmt("let x f(a) < g(b)\n");
+}
+
+#[test]
+fn class_generic_signature_unknown_type_param_reported() {
+    // Field/method referencing the own type parameter T: clean.
+    let ok = "class Box<T> {\n  field value T\n  method get returns:T { return self.value }\n}\n";
+    let prog = parse_program(ok).expect("parses");
+    assert!(static_check_program(&prog).is_empty(), "{:?}", static_check_program(&prog));
+
+    // Field referencing an undeclared type U: reported as 未知类型参数.
+    let bad = "class Box<T> {\n  field value U\n}\n";
+    let prog = parse_program(bad).expect("parses");
+    let diags = static_check_program(&prog);
+    assert!(
+        diags.iter().any(|d| d.kind == "未知类型参数"),
+        "{:?}",
+        diags
+    );
+}
+
+#[test]
+fn deep_nested_and_comparison_inputs_do_not_hang() {
+    // Within the 512-layer budget: 300 nested parens with a comparison parse OK.
+    run_on_test_stack(|| {
+        let src = format!("echo {}1 < 2{}\n", "(".repeat(300), ")".repeat(300));
+        assert!(parse_program(&src).is_ok());
+    });
+    // Beyond the budget: the depth guard rejects quickly instead of backtracking.
+    run_on_test_stack(|| {
+        let src = format!("echo {}1 < 2{}\n", "(".repeat(2000), ")".repeat(2000));
+        let _ = parse_program(&src);
+    });
 }

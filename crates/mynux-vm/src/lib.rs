@@ -7,7 +7,8 @@
 //! try/catch/throw, and class/field/constructor/method.
 //!
 //! Not in the bytecode VM (use the tree-walk runtime `mynux run`):
-//! commands/pipelines/redirections, capture/run, modules/import, stdlib fs/json,
+//! commands/pipelines/redirections, capture/run, modules/import, stdlib
+//! fs/process/time/random (有副作用或 OS 资源模块),
 //! background jobs, shell escape hatch, Bytes/Job/ProcessResult values.
 //!
 //! # Error classification
@@ -27,6 +28,9 @@ use std::rc::{Rc, Weak};
 
 use mynux_ast::*;
 use mynux_gc as gc;
+use mynux_std::json::{self, JsonValue};
+use mynux_std::net::NetHandle;
+use mynux_std::crawl::{CrawlOptions, FetchOptions, FetchResult, LangRecord};
 
 // ----------------------------------------------------------------------
 // Values
@@ -47,6 +51,10 @@ pub enum Value {
     EnumDef(Rc<EnumDefValue>),
     /// 枚举值，记录所属枚举类型名与变体名。
     Enum(Rc<EnumValue>),
+    /// 内建模块（`import std.collections` 绑定名持有），记录模块全名与公开成员表。
+    Module(Rc<ModuleValue>),
+    /// 模块导出的内建函数引用，记录完整内建名（如 `collections.sort`）。
+    Native(Rc<NativeValue>),
 }
 
 #[derive(Clone, Debug)]
@@ -59,6 +67,17 @@ pub struct EnumDefValue {
 pub struct EnumValue {
     pub enum_name: String,
     pub variant: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ModuleValue {
+    pub name: String,
+    pub exports: HashMap<String, Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeValue {
+    pub full_name: String,
 }
 
 #[derive(Clone, Debug)]
@@ -96,6 +115,8 @@ impl Value {
             Value::Error(_) => "Error",
             Value::EnumDef(_) => "EnumDef",
             Value::Enum(_) => "Enum",
+            Value::Module(_) => "Module",
+            Value::Native(_) => "Native",
         }
     }
 
@@ -109,6 +130,8 @@ impl Value {
             Value::Float(f) => format_float(*f),
             Value::Text(s) => s.clone(),
             Value::Enum(e) => format!("{}.{}", e.enum_name, e.variant),
+            Value::Module(m) => format!("<module {}>", m.name),
+            Value::Native(n) => format!("<native {}>", n.full_name),
             Value::List(_)
             | Value::Map(_)
             | Value::Object(_)
@@ -325,6 +348,431 @@ fn gc_map(entries: Vec<(String, Value)>) -> Value {
     Value::Map(rc)
 }
 
+/// 纯 JSON 数据转 VM 值，与 tree `stdmod::json_to_value` 一一对应。
+fn json_to_value(j: &JsonValue) -> Value {
+    match j {
+        JsonValue::Null => Value::Null,
+        JsonValue::Bool(b) => Value::Bool(*b),
+        JsonValue::Int(i) => Value::Int(*i),
+        JsonValue::Float(f) => Value::Float(*f),
+        JsonValue::String(s) => Value::Text(s.clone()),
+        JsonValue::Array(items) => gc_list(items.iter().map(json_to_value).collect()),
+        JsonValue::Object(entries) => gc_map(
+            entries
+                .iter()
+                .map(|(k, v)| (k.clone(), json_to_value(v)))
+                .collect(),
+        ),
+    }
+}
+
+/// VM 值转纯 JSON 数据，与 tree `stdmod::value_to_json_inner` 对齐：
+/// 循环引用报 TypeError；Object/Enum/Module/Native 等 JSON 不可表示类型报 TypeError。
+fn value_to_json(v: &Value, path: &mut HashSet<usize>) -> Result<JsonValue, VmError> {
+    let cycle_id = match v {
+        Value::List(l) => Some(Rc::as_ptr(l) as usize),
+        Value::Map(m) => Some(Rc::as_ptr(m) as usize),
+        _ => None,
+    };
+    if let Some(id) = cycle_id {
+        if !path.insert(id) {
+            return Err(type_err(
+                "json.stringify 检测到循环引用，JSON 无法表示循环图",
+            ));
+        }
+    }
+    let result = match v {
+        Value::Null => Ok(JsonValue::Null),
+        Value::Bool(b) => Ok(JsonValue::Bool(*b)),
+        Value::Int(i) => Ok(JsonValue::Int(*i)),
+        Value::Float(f) => Ok(JsonValue::Float(*f)),
+        Value::Text(s) => Ok(JsonValue::String(s.clone())),
+        Value::List(l) => {
+            let mut out = Vec::new();
+            for item in l.borrow().iter() {
+                out.push(value_to_json(item, path)?);
+            }
+            Ok(JsonValue::Array(out))
+        }
+        Value::Map(m) => {
+            let mut out = Vec::new();
+            for (k, val) in m.borrow().iter() {
+                out.push((k.clone(), value_to_json(val, path)?));
+            }
+            Ok(JsonValue::Object(out))
+        }
+        other => Err(type_err(format!(
+            "json.stringify 不支持类型 {}",
+            other.type_name()
+        ))),
+    };
+    if let Some(id) = cycle_id {
+        path.remove(&id);
+    }
+    result
+}
+
+/// 校验 `csv.stringify` 入参为 `List[List[Text]]` 并转换为纯字符串行，
+/// 与 tree `stdmod::csv_value_to_rows` 的类型/错误文案逐一对齐。
+fn csv_rows_from_value(v: &Value) -> Result<Vec<Vec<String>>, VmError> {
+    let top = match v {
+        Value::List(l) => l.borrow(),
+        other => {
+            return Err(type_err(format!(
+                "csv.stringify 需要 List[List[Text]]，实际为 {}",
+                other.type_name()
+            )))
+        }
+    };
+    let mut rows: Vec<Vec<String>> = Vec::with_capacity(top.len());
+    for item in top.iter() {
+        let row = match item {
+            Value::List(r) => r.borrow(),
+            other => {
+                return Err(type_err(format!(
+                    "csv.stringify 每行需要 List，实际为 {}",
+                    other.type_name()
+                )))
+            }
+        };
+        let mut fields: Vec<String> = Vec::with_capacity(row.len());
+        for f in row.iter() {
+            match f {
+                Value::Text(t) => fields.push(t.clone()),
+                other => {
+                    return Err(type_err(format!(
+                        "csv.stringify 字段需要 Text，实际为 {}",
+                        other.type_name()
+                    )))
+                }
+            }
+        }
+        rows.push(fields);
+    }
+    Ok(rows)
+}
+
+// ---- std.net / std.crawl 入参校验与 Value ↔ 纯数据转换（对齐 runtime stdmod / stdmod_crawl） ----
+
+/// 严格 Int 形参（std.net）：不做 Float 截断或 Text 数值串解析。
+fn net_arg_int(v: &Value, what: &str) -> Result<i64, VmError> {
+    match v {
+        Value::Int(i) => Ok(*i),
+        other => Err(type_err(format!(
+            "{} 需要 Int，实际为 {}",
+            what,
+            other.type_name()
+        ))),
+    }
+}
+
+fn net_handle_id(v: &Value, what: &str) -> Result<i64, VmError> {
+    match v {
+        Value::Int(i) => Ok(*i),
+        other => Err(type_err(format!(
+            "{} 需要 Int 句柄，实际为 {}",
+            what,
+            other.type_name()
+        ))),
+    }
+}
+
+fn crawl_map_entries(v: &Value, what: &str) -> Result<Vec<(String, Value)>, VmError> {
+    match v {
+        Value::Map(m) => Ok(m.borrow().clone()),
+        other => Err(type_err(format!(
+            "{} 需要 Map，实际为 {}",
+            what,
+            other.type_name()
+        ))),
+    }
+}
+
+fn crawl_text_list(v: &Value, what: &str) -> Result<Vec<String>, VmError> {
+    match v {
+        Value::List(l) => {
+            let mut out = Vec::new();
+            for item in l.borrow().iter() {
+                match item {
+                    Value::Text(t) => out.push(t.clone()),
+                    other => {
+                        return Err(type_err(format!(
+                            "{} 元素需要 Text，实际为 {}",
+                            what,
+                            other.type_name()
+                        )))
+                    }
+                }
+            }
+            Ok(out)
+        }
+        other => Err(type_err(format!(
+            "{} 需要 List，实际为 {}",
+            what,
+            other.type_name()
+        ))),
+    }
+}
+
+fn crawl_opt_text(map: &[(String, Value)], key: &str) -> Option<String> {
+    map.iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| match v {
+            Value::Text(t) => Some(t.clone()),
+            _ => None,
+        })
+}
+
+fn crawl_opt_int(map: &[(String, Value)], key: &str) -> Option<i64> {
+    map.iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| match v {
+            Value::Int(i) => Some(*i),
+            _ => None,
+        })
+}
+
+fn crawl_opt_bool(map: &[(String, Value)], key: &str) -> Option<bool> {
+    map.iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| match v {
+            Value::Bool(b) => Some(*b),
+            _ => None,
+        })
+}
+
+fn crawl_fetch_opts(v: &Value) -> Result<FetchOptions, VmError> {
+    let entries = crawl_map_entries(v, "crawl 选项")?;
+    let mut opts = FetchOptions::default();
+    if let Some(method) = crawl_opt_text(&entries, "method") {
+        opts.method = method;
+    }
+    if let Some(ms) = crawl_opt_int(&entries, "timeout_ms") {
+        opts.timeout_ms = ms;
+    }
+    if let Some(ms) = crawl_opt_int(&entries, "connect_timeout_ms") {
+        opts.connect_timeout_ms = ms;
+    }
+    if let Some(n) = crawl_opt_int(&entries, "max_body") {
+        opts.max_body = n;
+    }
+    if let Some(ua) = crawl_opt_text(&entries, "user_agent") {
+        opts.user_agent = Some(ua);
+    }
+    if let Some(b) = crawl_opt_bool(&entries, "follow_redirects") {
+        opts.follow_redirects = b;
+    }
+    if let Some(n) = crawl_opt_int(&entries, "max_redirects") {
+        opts.max_redirects = n;
+    }
+    if let Some(b) = crawl_opt_bool(&entries, "danger_accept_invalid_certs") {
+        opts.danger_accept_invalid_certs = b;
+    }
+    if let Some(n) = crawl_opt_int(&entries, "max_attempts") {
+        opts.max_attempts = n;
+    }
+    if let Some(headers_v) = entries.iter().find(|(k, _)| k == "headers").map(|(_, v)| v) {
+        let hdrs = crawl_map_entries(headers_v, "crawl headers 选项")?;
+        opts.headers = hdrs
+            .into_iter()
+            .map(|(k, v)| match v {
+                Value::Text(t) => Ok((k, t.clone())),
+                other => Err(type_err(format!(
+                    "crawl headers 值需要 Text，实际为 {}",
+                    other.type_name()
+                ))),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+    }
+    Ok(opts)
+}
+
+fn crawl_crawl_opts(v: &Value) -> Result<CrawlOptions, VmError> {
+    let entries = crawl_map_entries(v, "crawl 编排选项")?;
+    let client = crawl_fetch_opts(v)?;
+    let mut opts = CrawlOptions {
+        client,
+        ..Default::default()
+    };
+    if let Some(n) = crawl_opt_int(&entries, "max_concurrency") {
+        opts.max_concurrency = n;
+    }
+    if let Some(ms) = crawl_opt_int(&entries, "interval_ms") {
+        opts.interval_ms = ms;
+    }
+    if let Some(n) = crawl_opt_int(&entries, "max_depth") {
+        opts.max_depth = n;
+    }
+    if let Some(b) = crawl_opt_bool(&entries, "same_host_only") {
+        opts.same_host_only = b;
+    }
+    if let Some(n) = crawl_opt_int(&entries, "max_pages") {
+        opts.max_pages = n;
+    }
+    Ok(opts)
+}
+
+fn crawl_optional_text(v: Option<&str>) -> Value {
+    match v {
+        Some(t) => Value::Text(t.to_string()),
+        None => Value::Null,
+    }
+}
+
+fn crawl_result_to_value(r: &FetchResult) -> Value {
+    let headers = gc_map(
+        r.headers
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::Text(v.clone())))
+            .collect(),
+    );
+    gc_map(vec![
+        ("url".into(), Value::Text(r.url.clone())),
+        (
+            "status".into(),
+            match r.status {
+                Some(s) => Value::Int(s as i64),
+                None => Value::Null,
+            },
+        ),
+        ("ok".into(), Value::Bool(r.ok)),
+        ("title".into(), crawl_optional_text(r.title.as_deref())),
+        ("text".into(), Value::Text(r.text.clone())),
+        (
+            "links".into(),
+            gc_list(r.links.iter().map(|l| Value::Text(l.clone())).collect()),
+        ),
+        ("headers".into(), headers),
+        ("error".into(), crawl_optional_text(r.error.as_deref())),
+        (
+            "error_kind".into(),
+            crawl_optional_text(r.error_kind.as_deref()),
+        ),
+    ])
+}
+
+fn crawl_record_to_value(r: &LangRecord) -> Value {
+    gc_map(vec![
+        ("url".into(), Value::Text(r.url.clone())),
+        (
+            "status".into(),
+            match r.status {
+                Some(s) => Value::Int(s as i64),
+                None => Value::Null,
+            },
+        ),
+        ("title".into(), crawl_optional_text(r.title.as_deref())),
+        (
+            "links".into(),
+            gc_list(r.links.iter().map(|l| Value::Text(l.clone())).collect()),
+        ),
+        ("error".into(), crawl_optional_text(r.error.as_deref())),
+    ])
+}
+
+/// 本波次 VM 支持的内建模块公开成员表，与 tree `stdmod` 的 `text` / `collections` / `regex` / `csv` /
+/// `net` / `crawl` 对齐。
+fn builtin_export_list(short: &str) -> Option<&'static [&'static str]> {
+    match short {
+        "collections" => Some(&[
+            "len", "keys", "values", "has", "get", "set", "push", "pop", "range", "list", "map",
+            "unique", "sort", "reverse", "slice",
+        ]),
+        "text" => Some(&[
+            "lines", "split", "trim", "join", "lower", "upper", "contains", "replace", "len",
+            "from_int", "from_float", "from_bool",
+        ]),
+        "regex" => Some(&["is_match", "find", "find_all", "captures", "replace", "split"]),
+        "csv" => Some(&["parse", "stringify"]),
+        "net" => Some(&[
+            "listen", "local_addr", "local_port", "connect", "accept", "send", "recv", "close",
+        ]),
+        "crawl" => Some(&[
+            "fetch", "fetch_opts", "head", "title", "links", "select", "select_attr", "crawl",
+        ]),
+        "math" => Some(&["abs", "max", "min", "sqrt", "floor"]),
+        "json" => Some(&["parse", "stringify"]),
+        _ => None,
+    }
+}
+
+/// 本波次 VM 支持的内建模块导出表；未列入的模块（fs/json/process/math/time/random/net/crawl 等）在导入期即拒绝，不在执行中途回退。
+fn builtin_module(short: &str) -> Option<Value> {
+    let exports = builtin_export_list(short)?;
+    let exports = exports
+        .iter()
+        .map(|member| {
+            (
+                (*member).to_string(),
+                Value::Native(Rc::new(NativeValue {
+                    full_name: format!("{}.{}", short, *member),
+                })),
+            )
+        })
+        .collect();
+    Some(Value::Module(Rc::new(ModuleValue {
+        name: format!("std.{}", short),
+        exports,
+    })))
+}
+
+/// 本波次 VM 已实现并可分派的内建名集合；导入期成员表对齐 tree，未实现成员在真正调用时报错。
+/// regex / csv / net / crawl 经共享 `mynux-std` 接入，与 tree 同一实现；net 句柄由 VM 自有句柄表持有。
+const VM_SUPPORTED_STD_MODULES: &[&str] =
+    &["collections", "text", "regex", "csv", "net", "crawl", "math", "json"];
+
+/// tree 运行时登记的全部内建模块（与 `runtime/stdmod` 对齐），用于未知/嵌套模块的错误文案。
+const TREE_STD_MODULES: &[&str] = &[
+    "fs", "text", "collections", "json", "process", "math", "time", "random", "regex", "csv", "net",
+    "crawl",
+];
+
+enum ImportDecision {
+    /// 本波次可导入，参数为模块短名（collections / text）。
+    Ok(String),
+    /// 对齐 tree 的运行期错误（未知模块 / 嵌套模块），延迟到执行期抛出，退出码 1。
+    Runtime(String),
+    /// tree 已知但本波次 VM 尚未接入：编译期即拒绝，明确 Unsupported，退出码 2。
+    Unsupported(String),
+}
+
+fn tree_std_list() -> String {
+    TREE_STD_MODULES.join("、")
+}
+
+fn import_decision(name: &str) -> ImportDecision {
+    let parts: Vec<&str> = name.split('.').collect();
+    if parts.len() < 2 || parts[0] != "std" {
+        return ImportDecision::Runtime(format!(
+            "未知内建模块 '{}'（可用：{}）",
+            name,
+            tree_std_list()
+        ));
+    }
+    let short = parts[1];
+    if parts.len() > 2 {
+        return ImportDecision::Runtime(format!(
+            "不支持嵌套内建模块 '{}'；可用模块：{}",
+            name,
+            tree_std_list()
+        ));
+    }
+    if VM_SUPPORTED_STD_MODULES.contains(&short) {
+        ImportDecision::Ok(short.to_string())
+    } else if TREE_STD_MODULES.contains(&short) {
+        ImportDecision::Unsupported(format!(
+            "vm: 暂不支持内建模块 '{}'（本波次 VM 已接入 collections、text、regex、csv、net、crawl、math、json；fs/process/time/random 等其余模块由后续上下文接手）",
+            name
+        ))
+    } else {
+        ImportDecision::Runtime(format!(
+            "未知内建模块 '{}'（可用：{}）",
+            name,
+            tree_std_list()
+        ))
+    }
+}
+
 thread_local! {
     /// 触发 GC 的分配数阈值；默认 1024，测试可经 [`set_gc_threshold`] 调低。
     static GC_THRESHOLD: std::cell::Cell<usize> = std::cell::Cell::new(1024);
@@ -461,6 +909,29 @@ fn runtime_err(msg: impl Into<String>) -> VmError {
     VmError::runtime(msg)
 }
 
+/// 短路逻辑运算符（and/or）有跳转控制流，不能与普通二元运算一并折叠。
+fn is_short_circuit(op: BinOp) -> bool {
+    matches!(op, BinOp::And | BinOp::Or)
+}
+
+/// 普通二元（算术/比较）运算符对应的字节码；短路运算符不在此映射。
+fn bin_opcode(op: BinOp) -> Op {
+    match op {
+        BinOp::Add => Op::Add,
+        BinOp::Sub => Op::Sub,
+        BinOp::Mul => Op::Mul,
+        BinOp::Div => Op::Div,
+        BinOp::Mod => Op::Mod,
+        BinOp::Eq => Op::Eq,
+        BinOp::Ne => Op::Ne,
+        BinOp::Lt => Op::Lt,
+        BinOp::Gt => Op::Gt,
+        BinOp::Le => Op::Le,
+        BinOp::Ge => Op::Ge,
+        BinOp::And | BinOp::Or => unreachable!("短路运算符走独立链路"),
+    }
+}
+
 // ----------------------------------------------------------------------
 // Bytecode
 // ----------------------------------------------------------------------
@@ -472,6 +943,8 @@ pub enum Op {
     PushInt(i64),
     PushFloat(f64),
     PushText(String),
+    /// 压入已注册的内建模块（短名，如 `collections` / `text`）。
+    PushModule(String),
     LoadLocal(u16),
     LoadGlobal(u16),
     DefineLocal(u16),
@@ -521,6 +994,8 @@ pub enum Op {
     GuardReadonly(String),
     // 同作用域重复声明：词法期检测到，延迟到运行期抛 Runtime 错误（对齐 tree 退出码 1）。
     RedeclareError(String),
+    // 导入期发现的未知/嵌套内建模块：在进入 main 之前抛 Runtime 错误（对齐 tree 退出码 1）。
+    ImportRuntimeError(String),
     // Exception handling
     PushHandler {
         catch_pc: usize,
@@ -547,6 +1022,8 @@ pub struct Chunk {
     pub param_count: u16,
     pub param_types: Vec<Option<String>>,
     pub return_type: Option<String>,
+    /// 本声明的泛型类型参数名（擦除式：命中时跳过具体类型匹配）。
+    pub generic_params: Vec<String>,
     pub self_slot: Option<u16>,
     pub const_locals: HashMap<u16, String>,
 }
@@ -618,6 +1095,13 @@ pub fn compile_program_detailed(program: &Program) -> Result<VmProgram, VmError>
     for st in &program.items {
         match st {
             Stmt::Function(f) => {
+                // 编译期判定：VM 暂不支持 async 函数，在执行前拒绝（rc=2，无部分执行）。
+                if f.is_async {
+                    return Err(compile_err(format!(
+                        "vm: 暂不支持 async 函数 '{}'（异步运行时由后续上下文接线）",
+                        f.name
+                    )));
+                }
                 if VM_BUILTINS.contains(&f.name.as_str()) {
                     // 与树遍历 resolver 对齐：同名冲突按运行时错误上报（CLI 退出码 1）。
                     return Err(runtime_err(format!(
@@ -729,6 +1213,16 @@ pub fn compile_program_detailed(program: &Program) -> Result<VmProgram, VmError>
                 g_scope_names.push(def.name.clone());
                 enum_names.insert(def.name.clone());
             }
+            Stmt::Import { name, .. } => {
+                let short = name.rsplit('.').next().unwrap_or(name).to_string();
+                // 重复导入延迟到运行期报 Runtime 错误（对齐 tree 退出码 1），编译期不重复占槽。
+                if !globals.contains_key(&short) {
+                    let slot = next_global;
+                    next_global += 1;
+                    globals.insert(short.clone(), GlobalSlot { slot, mutable: false });
+                    g_scope_names.push(short);
+                }
+            }
             _ => {}
         }
     }
@@ -765,6 +1259,7 @@ pub fn compile_program_detailed(program: &Program) -> Result<VmProgram, VmError>
         param_count: 0,
         param_types: Vec::new(),
         return_type: None,
+        generic_params: Vec::new(),
         self_slot: None,
         const_locals: gc.const_locals,
     });
@@ -790,6 +1285,7 @@ pub fn compile_program_detailed(program: &Program) -> Result<VmProgram, VmError>
             param_count: f.params.len() as u16,
             param_types,
             return_type: f.returns.clone(),
+            generic_params: f.type_params.iter().map(|p| p.name.clone()).collect(),
             self_slot: None,
             const_locals: fc.const_locals,
         });
@@ -825,6 +1321,7 @@ pub fn compile_program_detailed(program: &Program) -> Result<VmProgram, VmError>
                 param_count: ctor_def.params.len() as u16,
                 param_types: ctor_def.params.iter().map(|p| p.ty.clone()).collect(),
                 return_type: None,
+                generic_params: c.type_params.iter().map(|p| p.name.clone()).collect(),
                 self_slot: Some(self_slot),
                 const_locals: cc.const_locals,
             });
@@ -853,6 +1350,12 @@ pub fn compile_program_detailed(program: &Program) -> Result<VmProgram, VmError>
                 param_count: m.params.len() as u16,
                 param_types: m.params.iter().map(|p| p.ty.clone()).collect(),
                 return_type: m.returns.clone(),
+                generic_params: m
+                    .type_params
+                    .iter()
+                    .chain(c.type_params.iter())
+                    .map(|p| p.name.clone())
+                    .collect(),
                 self_slot: Some(self_slot),
                 const_locals: mc.const_locals,
             });
@@ -1004,6 +1507,8 @@ pub fn run_compiled_detailed_with_limit(
         call_depth: 0,
         frames: Vec::new(),
         max_steps,
+        net_handles: HashMap::new(),
+        next_net_handle: 1,
     };
     vm.exec_chunk(0, Vec::new())?;
     let value = if let Some(mi) = vm_prog.main_index {
@@ -1057,6 +1562,10 @@ struct Vm<'a> {
     frames: Vec<Frame>,
     /// 单次 `run_loop` 允许执行的指令条数上限。
     max_steps: usize,
+    /// `std.net` 句柄注册表（VM 自有；执行结束随 Vm 一起 Drop，套接字由 `NetHandle` 的 Drop 关闭）。
+    net_handles: HashMap<i64, NetHandle>,
+    /// 下一个 `std.net` 句柄 id。
+    next_net_handle: i64,
 }
 
 impl<'a> Vm<'a> {
@@ -1083,6 +1592,7 @@ impl<'a> Vm<'a> {
             }
             let param_idx = i - self_offset;
             let a = match chunk.param_types.get(param_idx).and_then(|t| t.as_ref()) {
+                Some(ty) if chunk.generic_params.iter().any(|g| g == ty) => a,
                 Some(ty) => coerce_param(a, ty)?,
                 None => a,
             };
@@ -1100,7 +1610,8 @@ impl<'a> Vm<'a> {
         self.frames.push(Frame {
             chunk_idx,
             locals,
-            stack: Vec::new(),
+            // 操作数栈常见深度很浅；预分配少量容量，避免帧内逐条指令 push 触发扩容。
+            stack: Vec::with_capacity(8),
             pc: 0,
         });
         let result = self.run_loop();
@@ -1126,7 +1637,7 @@ impl<'a> Vm<'a> {
             if steps > self.max_steps {
                 return Err(runtime_err(format!(
                     "vm: 执行步数超过上限 {}（当前上限 {}，可用 mynux vm --max-steps N 调整；可能存在死循环）",
-                    self.max_steps, self.max_steps
+                    steps, self.max_steps
                 )));
             }
             let chunk_idx = self.frames[fi].chunk_idx;
@@ -1199,6 +1710,11 @@ impl<'a> Vm<'a> {
             Op::PushInt(i) => self.frames[fi].stack.push(Value::Int(*i)),
             Op::PushFloat(f) => self.frames[fi].stack.push(Value::Float(*f)),
             Op::PushText(s) => self.frames[fi].stack.push(Value::Text(s.clone())),
+            Op::PushModule(short) => {
+                let m = builtin_module(short)
+                    .ok_or_else(|| runtime_err(format!("vm: 未知内建模块 'std.{}'", short)))?;
+                self.frames[fi].stack.push(m);
+            }
             Op::LoadLocal(slot) => {
                 let v = self.frames[fi]
                     .locals
@@ -1269,6 +1785,9 @@ impl<'a> Vm<'a> {
             }
             Op::RedeclareError(name) => {
                 return Err(runtime_err(format!("同一作用域内重复声明变量 '{}'", name)));
+            }
+            Op::ImportRuntimeError(msg) => {
+                return Err(runtime_err(msg.clone()));
             }
             Op::Pop => {
                 self.frames[fi]
@@ -1385,9 +1904,11 @@ impl<'a> Vm<'a> {
                 let v = self.frames[fi].stack.pop().unwrap_or(Value::Null);
                 let chunk = &self.program.chunks[chunk_idx];
                 if let Some(ty) = &chunk.return_type {
-                    check_type(&v, ty).map_err(|m| {
-                        type_err(format!("函数 '{}' 声明返回 {}：{}", chunk.name, ty, m))
-                    })?;
+                    if !chunk.generic_params.iter().any(|g| g == ty) {
+                        check_type(&v, ty).map_err(|m| {
+                            type_err(format!("函数 '{}' 声明返回 {}：{}", chunk.name, ty, m))
+                        })?;
+                    }
                 }
                 return Ok(Step::Return(v));
             }
@@ -1412,7 +1933,7 @@ impl<'a> Vm<'a> {
             Op::MakeMap(n) => {
                 let n = *n as usize;
                 let raw = pop_args(&mut self.frames[fi].stack, n * 2);
-                let mut entries: Vec<(String, Value)> = Vec::new();
+                let mut entries: Vec<(String, Value)> = Vec::with_capacity(raw.len() / 2);
                 let mut i = 0;
                 while i < raw.len() {
                     let key = match &raw[i] {
@@ -1602,9 +2123,53 @@ impl<'a> Vm<'a> {
         Ok(Step::Next)
     }
 
+    // ---- std.net 句柄注册表（VM 自有；语义对齐 runtime `net_handles`） ----
+
+    fn net_register(&mut self, handle: NetHandle) -> i64 {
+        let id = self.next_net_handle;
+        self.next_net_handle += 1;
+        self.net_handles.insert(id, handle);
+        id
+    }
+
+    fn net_get(&self, id: i64) -> Result<&NetHandle, VmError> {
+        self.net_handles.get(&id).ok_or_else(|| {
+            runtime_err(format!("网络句柄 {} 不存在或已关闭", id))
+        })
+    }
+
+    fn net_get_mut(&mut self, id: i64) -> Result<&mut NetHandle, VmError> {
+        self.net_handles.get_mut(&id).ok_or_else(|| {
+            runtime_err(format!("网络句柄 {} 不存在或已关闭", id))
+        })
+    }
+
+    fn net_close(&mut self, id: i64) -> Result<(), VmError> {
+        match self.net_handles.remove(&id) {
+            Some(_) => Ok(()),
+            None => Err(runtime_err(format!("网络句柄 {} 不存在或已关闭", id))),
+        }
+    }
+
     // ---- built-in free functions (collections.* / text.*) ----
 
     fn exec_builtin(&mut self, name: &str, args: Vec<Value>) -> Result<Value, VmError> {
+        // 与 tree 一致：本波次接入的 regex/csv 模块上访问未导出成员，在模块成员取值处报错
+        // （而非落到分派兜底）。collections/text 中 VM 尚未实现的自由函数维持既有"暂不支持"回退路径。
+        if let Some(dot) = name.find('.') {
+            let (mod_name, rest) = name.split_at(dot);
+            let member = &rest[1..];
+            if matches!(mod_name, "regex" | "csv" | "net" | "crawl" | "math" | "json") {
+                if let Some(exports) = builtin_export_list(mod_name) {
+                    if !exports.contains(&member) {
+                        return Err(runtime_err(format!(
+                            "模块 'std.{}' 没有公开成员 '{}'",
+                            mod_name, member
+                        )));
+                    }
+                }
+            }
+        }
         let arg = |i: usize, what: &str| -> Result<Value, VmError> {
             args.get(i)
                 .cloned()
@@ -1636,6 +2201,17 @@ impl<'a> Vm<'a> {
                 Value::Text(s) => Ok(s),
                 other => Err(type_err(format!(
                     "{} 必须是 Text，实际为 {}",
+                    what,
+                    other.type_name()
+                ))),
+            }
+        };
+        // std.regex / std.csv 严格 Text 入参，错误文案与 tree `arg_as_text_strict` 一致。
+        let arg_std_text = |i: usize, what: &str| -> Result<String, VmError> {
+            match arg(i, what)? {
+                Value::Text(s) => Ok(s),
+                other => Err(type_err(format!(
+                    "{} 需要 Text，实际为 {}",
                     what,
                     other.type_name()
                 ))),
@@ -1799,6 +2375,90 @@ impl<'a> Vm<'a> {
                     other.type_name()
                 ))),
             },
+            "collections.sort" => {
+                require_argc(name, &args, 1)?;
+                let items = match &args[0] {
+                    Value::List(l) => l.borrow().clone(),
+                    other => {
+                        return Err(type_err(format!(
+                            "collections.sort 需要 List，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                if !items.is_empty() {
+                    let first = &items[0];
+                    match first {
+                        Value::Int(_) | Value::Text(_) => {}
+                        other => {
+                            return Err(type_err(format!(
+                                "collections.sort 不支持元素类型 {}，仅支持 Int 或 Text",
+                                other.type_name()
+                            )))
+                        }
+                    }
+                    let first_ty = std::mem::discriminant(first);
+                    for item in items.iter().skip(1) {
+                        if std::mem::discriminant(item) != first_ty {
+                            return Err(type_err(format!(
+                                "collections.sort 列表元素类型不一致：{} 与 {}，只能对同类型 Int 或 Text 排序",
+                                first.type_name(),
+                                item.type_name()
+                            )));
+                        }
+                    }
+                }
+                let mut out = items;
+                out.sort_by(|a, b| value_order(a, b).unwrap_or(std::cmp::Ordering::Equal));
+                Ok(gc_list(out))
+            }
+            "collections.reverse" => match &args[0] {
+                Value::List(l) => Ok(gc_list(l.borrow().iter().rev().cloned().collect())),
+                other => Err(type_err(format!(
+                    "collections.reverse 需要 List，实际为 {}",
+                    other.type_name()
+                ))),
+            },
+            "collections.slice" => {
+                require_argc(name, &args, 3)?;
+                let items = match &args[0] {
+                    Value::List(l) => l.borrow().clone(),
+                    other => {
+                        return Err(type_err(format!(
+                            "collections.slice 需要 List，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                let start = match &args[1] {
+                    Value::Int(i) => *i,
+                    other => {
+                        return Err(type_err(format!(
+                            "collections.slice 起点需要 Int，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                let end = match &args[2] {
+                    Value::Int(i) => *i,
+                    other => {
+                        return Err(type_err(format!(
+                            "collections.slice 终点需要 Int，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                let n = items.len() as i64;
+                if start < 0 || end < 0 || start > end || end > n {
+                    return Err(runtime_err(format!(
+                        "collections.slice 切片范围 [{}, {}) 越界（列表长度 {}）",
+                        start,
+                        end,
+                        items.len()
+                    )));
+                }
+                Ok(gc_list(items[start as usize..end as usize].to_vec()))
+            }
             "text.trim" => Ok(Value::Text(
                 arg_strict_text(0, "text.trim 文本")?.trim().to_string(),
             )),
@@ -1840,6 +2500,401 @@ impl<'a> Vm<'a> {
                 let needle = arg_strict_text(1, "text.contains 子串")?;
                 Ok(Value::Bool(s.contains(&needle)))
             }
+            "text.join" => {
+                require_argc(name, &args, 2)?;
+                let items: Vec<String> = match &args[0] {
+                    Value::List(l) => l.borrow().iter().map(|v| v.display()).collect(),
+                    Value::Text(s) => vec![s.clone()],
+                    other => {
+                        return Err(type_err(format!(
+                            "text.join 第一个参数需要 List，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                let sep = arg_strict_text(1, "text.join 分隔符")?;
+                Ok(Value::Text(mynux_std::text::join(&items, &sep)))
+            }
+            "text.from_int" => {
+                require_argc(name, &args, 1)?;
+                match &args[0] {
+                    Value::Int(i) => Ok(Value::Text(i.to_string())),
+                    other => Err(type_err(format!(
+                        "text.from_int 需要 Int，实际为 {}",
+                        other.type_name()
+                    ))),
+                }
+            }
+            "text.from_float" => {
+                require_argc(name, &args, 1)?;
+                match &args[0] {
+                    Value::Float(f) => Ok(Value::Text(format_float(*f))),
+                    other => Err(type_err(format!(
+                        "text.from_float 需要 Float，实际为 {}",
+                        other.type_name()
+                    ))),
+                }
+            }
+            "text.from_bool" => {
+                require_argc(name, &args, 1)?;
+                match &args[0] {
+                    Value::Bool(b) => {
+                        Ok(Value::Text(if *b { "true" } else { "false" }.into()))
+                    }
+                    other => Err(type_err(format!(
+                        "text.from_bool 需要 Bool，实际为 {}",
+                        other.type_name()
+                    ))),
+                }
+            }
+            // ---------------- std.regex（共享 mynux-std 纯逻辑） ----------------
+            "regex.is_match" => {
+                require_argc(name, &args, 2)?;
+                let pattern = arg_std_text(0, "regex.is_match 正则")?;
+                let text = arg_std_text(1, "regex.is_match 文本")?;
+                let ok = mynux_std::regex::is_match(&pattern, &text).map_err(runtime_err)?;
+                Ok(Value::Bool(ok))
+            }
+            "regex.find" => {
+                require_argc(name, &args, 2)?;
+                let pattern = arg_std_text(0, "regex.find 正则")?;
+                let text = arg_std_text(1, "regex.find 文本")?;
+                let m = mynux_std::regex::find(&pattern, &text).map_err(runtime_err)?;
+                Ok(m.map(Value::Text).unwrap_or(Value::Null))
+            }
+            "regex.find_all" => {
+                require_argc(name, &args, 2)?;
+                let pattern = arg_std_text(0, "regex.find_all 正则")?;
+                let text = arg_std_text(1, "regex.find_all 文本")?;
+                let hits = mynux_std::regex::find_all(&pattern, &text).map_err(runtime_err)?;
+                Ok(gc_list(hits.into_iter().map(Value::Text).collect()))
+            }
+            "regex.captures" => {
+                require_argc(name, &args, 2)?;
+                let pattern = arg_std_text(0, "regex.captures 正则")?;
+                let text = arg_std_text(1, "regex.captures 文本")?;
+                let caps = mynux_std::regex::captures(&pattern, &text).map_err(runtime_err)?;
+                match caps {
+                    Some(groups) => Ok(gc_list(groups.into_iter().map(Value::Text).collect())),
+                    None => Ok(Value::Null),
+                }
+            }
+            "regex.replace" => {
+                require_argc(name, &args, 3)?;
+                let pattern = arg_std_text(0, "regex.replace 正则")?;
+                let text = arg_std_text(1, "regex.replace 文本")?;
+                let replacement = arg_std_text(2, "regex.replace 替换文本")?;
+                let out = mynux_std::regex::replace(&pattern, &text, &replacement).map_err(runtime_err)?;
+                Ok(Value::Text(out))
+            }
+            "regex.split" => {
+                require_argc(name, &args, 2)?;
+                let pattern = arg_std_text(0, "regex.split 正则")?;
+                let text = arg_std_text(1, "regex.split 文本")?;
+                let parts = mynux_std::regex::split(&pattern, &text).map_err(runtime_err)?;
+                Ok(gc_list(parts.into_iter().map(Value::Text).collect()))
+            }
+            // ---------------- std.csv（共享 mynux-std 纯逻辑） ----------------
+            "csv.parse" => {
+                require_argc(name, &args, 1)?;
+                let text = arg_std_text(0, "csv.parse 文本")?;
+                let rows = mynux_std::csv::parse(&text).map_err(runtime_err)?;
+                Ok(gc_list(
+                    rows.into_iter()
+                        .map(|r| gc_list(r.into_iter().map(Value::Text).collect()))
+                        .collect(),
+                ))
+            }
+            "csv.stringify" => {
+                require_argc(name, &args, 1)?;
+                let rows = csv_rows_from_value(&args[0])?;
+                let out = mynux_std::csv::stringify(&rows);
+                Ok(Value::Text(out))
+            }
+            // ---------------- std.math（共享 mynux-std 纯函数） ----------------
+            "math.abs" => {
+                require_argc(name, &args, 1)?;
+                match &args[0] {
+                    Value::Int(i) => Ok(Value::Int(mynux_std::math::abs_int(*i))),
+                    Value::Float(f) => Ok(Value::Float(mynux_std::math::abs_float(*f))),
+                    other => Err(type_err(format!(
+                        "math.abs 需要 Int 或 Float，实际为 {}",
+                        other.type_name()
+                    ))),
+                }
+            }
+            "math.max" | "math.min" => {
+                require_argc(name, &args, 2)?;
+                let a = &args[0];
+                let b = &args[1];
+                match (a, b) {
+                    (Value::Int(x), Value::Int(y)) => Ok(Value::Int(if name == "math.max" {
+                        mynux_std::math::max_int(*x, *y)
+                    } else {
+                        mynux_std::math::min_int(*x, *y)
+                    })),
+                    (Value::Float(x), Value::Float(y)) => Ok(Value::Float(if name == "math.max" {
+                        mynux_std::math::max_float(*x, *y)
+                    } else {
+                        mynux_std::math::min_float(*x, *y)
+                    })),
+                    (Value::Int(_), Value::Float(_)) | (Value::Float(_), Value::Int(_)) => {
+                        Err(type_err(format!(
+                            "math.{} 不允许 Int 与 Float 隐式混合，实际为 {} 与 {}",
+                            &name[5..],
+                            a.type_name(),
+                            b.type_name()
+                        )))
+                    }
+                    (x, y) => Err(type_err(format!(
+                        "math.{} 需要 Int 或 Float，实际为 {} 与 {}",
+                        &name[5..],
+                        x.type_name(),
+                        y.type_name()
+                    ))),
+                }
+            }
+            "math.sqrt" => {
+                require_argc(name, &args, 1)?;
+                let x = match &args[0] {
+                    Value::Int(i) => *i as f64,
+                    Value::Float(f) => *f,
+                    other => {
+                        return Err(type_err(format!(
+                            "math.sqrt 需要 Int 或 Float，实际为 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                if x < 0.0 {
+                    return Err(runtime_err(format!(
+                        "math.sqrt 参数为负数 {}，实数平方根不存在",
+                        x
+                    )));
+                }
+                Ok(Value::Float(mynux_std::math::sqrt(x)))
+            }
+            "math.floor" => {
+                require_argc(name, &args, 1)?;
+                match &args[0] {
+                    Value::Int(i) => Ok(Value::Int(*i)),
+                    Value::Float(f) => mynux_std::math::floor_int(*f)
+                        .map(Value::Int)
+                        .map_err(runtime_err),
+                    other => Err(type_err(format!(
+                        "math.floor 需要 Int 或 Float，实际为 {}",
+                        other.type_name()
+                    ))),
+                }
+            }
+            // ---------------- std.json（共享 mynux-std 纯逻辑） ----------------
+            "json.parse" => {
+                require_argc(name, &args, 1)?;
+                let s = as_text(&args[0]).map_err(|e| {
+                    if matches!(args[0], Value::List(_) | Value::Map(_)) {
+                        // 与 tree `arg_as_text` -> `external_arg_string` 容器拒绝文案一致。
+                        type_err(
+                            "json.parse 文本：列表/映射不能直接作为外部命令参数，请使用 ...$list 展开"
+                                .to_string(),
+                        )
+                    } else {
+                        type_err(format!(
+                            "json.parse 文本：{}",
+                            e.message.trim_start_matches(TYPE_ERROR_PREFIX)
+                        ))
+                    }
+                })?;
+                let jv = json::parse(&s).map_err(|e| runtime_err(format!("JSON 解析失败: {}", e)))?;
+                Ok(json_to_value(&jv))
+            }
+            "json.stringify" => {
+                if args.is_empty() || args.len() > 2 {
+                    return Err(runtime_err("json.stringify 需要 1 或 2 个参数"));
+                }
+                let pretty = if args.len() == 2 {
+                    match &args[1] {
+                        Value::Bool(b) => *b,
+                        Value::Text(s) if s == "true" => true,
+                        Value::Text(s) if s == "false" => false,
+                        other => {
+                            return Err(type_err(format!(
+                                "json.stringify pretty 需要 Bool，实际为 {}",
+                                other.type_name()
+                            )))
+                        }
+                    }
+                } else {
+                    false
+                };
+                let jv = value_to_json(&args[0], &mut HashSet::new())?;
+                Ok(Value::Text(json::stringify(&jv, pretty)))
+            }
+            // ---------------- std.net（共享 mynux-std，VM 自有句柄表） ----------------
+            "net.listen" => {
+                require_argc(name, &args, 2)?;
+                let host = arg_std_text(0, "net.listen 主机")?;
+                let port = mynux_std::net::validate_port(
+                    net_arg_int(&args[1], "net.listen 端口")?,
+                )
+                .map_err(runtime_err)?;
+                let listener = mynux_std::net::listen(&host, port).map_err(runtime_err)?;
+                Ok(Value::Int(self.net_register(NetHandle::Listener(listener))))
+            }
+            "net.local_addr" => {
+                require_argc(name, &args, 1)?;
+                let id = net_handle_id(&args[0], "net.local_addr 句柄")?;
+                let addr = match self.net_get(id)? {
+                    NetHandle::Listener(l) => {
+                        mynux_std::net::local_addr(l).map_err(runtime_err)?
+                    }
+                    NetHandle::Stream(_) => {
+                        return Err(type_err(
+                            "net.local_addr 需要 Listener 句柄，实际为 Stream",
+                        ))
+                    }
+                };
+                Ok(Value::Text(addr))
+            }
+            "net.local_port" => {
+                require_argc(name, &args, 1)?;
+                let id = net_handle_id(&args[0], "net.local_port 句柄")?;
+                let port = match self.net_get(id)? {
+                    NetHandle::Listener(l) => {
+                        mynux_std::net::local_port(l).map_err(runtime_err)?
+                    }
+                    NetHandle::Stream(_) => {
+                        return Err(type_err(
+                            "net.local_port 需要 Listener 句柄，实际为 Stream",
+                        ))
+                    }
+                };
+                Ok(Value::Int(port as i64))
+            }
+            "net.connect" => {
+                require_argc(name, &args, 3)?;
+                let host = arg_std_text(0, "net.connect 主机")?;
+                let port = mynux_std::net::validate_port(
+                    net_arg_int(&args[1], "net.connect 端口")?,
+                )
+                .map_err(runtime_err)?;
+                let timeout = mynux_std::net::validate_timeout_ms(
+                    net_arg_int(&args[2], "net.connect 超时")?,
+                )
+                .map_err(runtime_err)?;
+                let stream = mynux_std::net::connect(&host, port, timeout)
+                    .map_err(runtime_err)?;
+                Ok(Value::Int(self.net_register(NetHandle::Stream(stream))))
+            }
+            "net.accept" => {
+                require_argc(name, &args, 1)?;
+                let id = net_handle_id(&args[0], "net.accept 句柄")?;
+                let listener = match self.net_get(id)? {
+                    NetHandle::Listener(l) => l,
+                    NetHandle::Stream(_) => {
+                        return Err(type_err(
+                            "net.accept 需要 Listener 句柄，实际为 Stream",
+                        ))
+                    }
+                };
+                let stream = mynux_std::net::accept(listener).map_err(runtime_err)?;
+                Ok(Value::Int(self.net_register(NetHandle::Stream(stream))))
+            }
+            "net.send" => {
+                require_argc(name, &args, 2)?;
+                let id = net_handle_id(&args[0], "net.send 句柄")?;
+                let text = arg_std_text(1, "net.send 文本")?;
+                let handle = self.net_get_mut(id)?;
+                let NetHandle::Stream(stream) = handle else {
+                    return Err(type_err("net.send 需要 Stream 句柄，实际为 Listener"));
+                };
+                let n = mynux_std::net::send(stream, &text).map_err(runtime_err)?;
+                Ok(Value::Int(n as i64))
+            }
+            "net.recv" => {
+                require_argc(name, &args, 2)?;
+                let id = net_handle_id(&args[0], "net.recv 句柄")?;
+                let max = mynux_std::net::validate_max_bytes(
+                    net_arg_int(&args[1], "net.recv max_bytes")?,
+                )
+                .map_err(runtime_err)?;
+                let handle = self.net_get_mut(id)?;
+                let NetHandle::Stream(stream) = handle else {
+                    return Err(type_err("net.recv 需要 Stream 句柄，实际为 Listener"));
+                };
+                let payload = mynux_std::net::recv(stream, max).map_err(runtime_err)?;
+                Ok(Value::Text(payload.unwrap_or_default()))
+            }
+            "net.close" => {
+                require_argc(name, &args, 1)?;
+                let id = net_handle_id(&args[0], "net.close 句柄")?;
+                self.net_close(id)?;
+                Ok(Value::Null)
+            }
+            // ---------------- std.crawl（共享 mynux-std 桥接层） ----------------
+            "crawl.fetch" => {
+                require_argc(name, &args, 1)?;
+                let url = arg_std_text(0, "crawl.fetch URL")?;
+                Ok(crawl_result_to_value(&mynux_std::crawl::fetch(
+                    &url,
+                    &FetchOptions::default(),
+                )))
+            }
+            "crawl.fetch_opts" => {
+                require_argc(name, &args, 2)?;
+                let url = arg_std_text(0, "crawl.fetch_opts URL")?;
+                let opts = crawl_fetch_opts(&args[1])?;
+                Ok(crawl_result_to_value(&mynux_std::crawl::fetch(&url, &opts)))
+            }
+            "crawl.head" => {
+                require_argc(name, &args, 1)?;
+                let url = arg_std_text(0, "crawl.head URL")?;
+                let mut opts = FetchOptions::default();
+                opts.method = "HEAD".to_string();
+                Ok(crawl_result_to_value(&mynux_std::crawl::fetch(&url, &opts)))
+            }
+            "crawl.title" => {
+                require_argc(name, &args, 1)?;
+                let html = arg_std_text(0, "crawl.title HTML")?;
+                Ok(match mynux_std::crawl::extract_title(&html) {
+                    Some(t) => Value::Text(t),
+                    None => Value::Null,
+                })
+            }
+            "crawl.links" => {
+                require_argc(name, &args, 2)?;
+                let html = arg_std_text(0, "crawl.links HTML")?;
+                let base = arg_std_text(1, "crawl.links base URL")?;
+                Ok(gc_list(
+                    mynux_std::crawl::extract_links(&html, &base)
+                        .into_iter()
+                        .map(Value::Text)
+                        .collect(),
+                ))
+            }
+            "crawl.select" => {
+                require_argc(name, &args, 2)?;
+                let html = arg_std_text(0, "crawl.select HTML")?;
+                let selector = arg_std_text(1, "crawl.select 选择器")?;
+                let hits = mynux_std::crawl::select_text(&html, &selector)
+                    .map_err(|e| runtime_err(e.to_string()))?;
+                Ok(gc_list(hits.into_iter().map(Value::Text).collect()))
+            }
+            "crawl.select_attr" => {
+                require_argc(name, &args, 3)?;
+                let html = arg_std_text(0, "crawl.select_attr HTML")?;
+                let selector = arg_std_text(1, "crawl.select_attr 选择器")?;
+                let attr = arg_std_text(2, "crawl.select_attr 属性名")?;
+                let hits = mynux_std::crawl::select_attr(&html, &selector, &attr)
+                    .map_err(|e| runtime_err(e.to_string()))?;
+                Ok(gc_list(hits.into_iter().map(Value::Text).collect()))
+            }
+            "crawl.crawl" => {
+                require_argc(name, &args, 2)?;
+                let seeds = crawl_text_list(&args[0], "crawl.crawl 种子列表")?;
+                let opts = crawl_crawl_opts(&args[1])?;
+                let records = mynux_std::crawl::crawl_seeds(&seeds, &opts);
+                Ok(gc_list(records.iter().map(crawl_record_to_value).collect()))
+            }
             other => Err(runtime_err(format!("vm: 暂不支持标准库函数 '{}'", other))),
         }
     }
@@ -1848,6 +2903,13 @@ impl<'a> Vm<'a> {
 
     fn exec_member_get(&mut self, recv: &Value, member: &str) -> Result<Value, VmError> {
         match recv {
+            Value::Module(m) => match m.exports.get(member) {
+                Some(v) => Ok(v.clone()),
+                None => Err(runtime_err(format!(
+                    "模块 '{}' 没有公开成员 '{}'",
+                    m.name, member
+                ))),
+            },
             Value::EnumDef(def) => {
                 if !def.variants.iter().any(|v| v == member) {
                     return Err(runtime_err(format!(
@@ -1942,6 +3004,10 @@ impl<'a> Vm<'a> {
         args: Vec<Value>,
     ) -> Result<Value, VmError> {
         match &recv {
+            Value::Native(n) => {
+                let full = n.full_name.clone();
+                self.exec_builtin(&full, args)
+            }
             Value::Object(_) => self.exec_method_call(recv, member, args),
             Value::List(l) => match member {
                 "join" => {
@@ -2352,7 +3418,17 @@ fn compare(op: &Op, a: Value, b: Value) -> Result<Value, VmError> {
     }
 }
 
+/// 结构相等比较的最大递归深度；超出后不再下钻、直接视为不等，避免超深嵌套在 Rust 栈上递归爆栈。
+const MAX_EQ_DEPTH: usize = 2_000;
+
 fn eq_value(a: &Value, b: &Value) -> bool {
+    eq_value_at(a, b, 0)
+}
+
+fn eq_value_at(a: &Value, b: &Value, depth: usize) -> bool {
+    if depth > MAX_EQ_DEPTH {
+        return false;
+    }
     // 共归纳相等：同一对容器回溯到时视为相等，避免环上无限递归；指针相同直接相等。
     let pair = match (a, b) {
         (Value::List(x), Value::List(y)) => {
@@ -2375,14 +3451,14 @@ fn eq_value(a: &Value, b: &Value) -> bool {
         }
         EQ_PATH.with(|p| p.borrow_mut().insert(pair));
     }
-    let result = eq_value_inner(a, b);
+    let result = eq_value_inner(a, b, depth);
     if let Some(pair) = pair {
         EQ_PATH.with(|p| p.borrow_mut().remove(&pair));
     }
     result
 }
 
-fn eq_value_inner(a: &Value, b: &Value) -> bool {
+fn eq_value_inner(a: &Value, b: &Value, depth: usize) -> bool {
     match (a, b) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(x), Value::Bool(y)) => x == y,
@@ -2393,7 +3469,10 @@ fn eq_value_inner(a: &Value, b: &Value) -> bool {
         (Value::List(x), Value::List(y)) => {
             let x = x.borrow();
             let y = y.borrow();
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(xi, yi)| eq_value(xi, yi))
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y.iter())
+                    .all(|(xi, yi)| eq_value_at(xi, yi, depth + 1))
         }
         (Value::Map(x), Value::Map(y)) => {
             let x = x.borrow();
@@ -2402,7 +3481,7 @@ fn eq_value_inner(a: &Value, b: &Value) -> bool {
                 && x.iter().all(|(k, v)| {
                     y.iter()
                         .find(|(k2, _)| k2 == k)
-                        .map(|(_, v2)| eq_value(v, v2))
+                        .map(|(_, v2)| eq_value_at(v, v2, depth + 1))
                         .unwrap_or(false)
                 })
         }
@@ -2410,6 +3489,21 @@ fn eq_value_inner(a: &Value, b: &Value) -> bool {
         (Value::Enum(a), Value::Enum(b)) => a.enum_name == b.enum_name && a.variant == b.variant,
         (Value::EnumDef(a), Value::EnumDef(b)) => a.name == b.name && a.variants == b.variants,
         _ => false,
+    }
+}
+
+/// Int / Text 有序值比较（供 `collections.sort` 稳定排序复用），与 tree `value_compare` 对齐。
+fn value_order(a: &Value, b: &Value) -> Result<std::cmp::Ordering, VmError> {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
+        (Value::Float(x), Value::Float(y)) => x
+            .partial_cmp(y)
+            .ok_or_else(|| type_err("NaN 不能参与排序比较")),
+        (Value::Text(x), Value::Text(y)) => Ok(x.cmp(y)),
+        _ => Err(type_err(format!(
+            "类型 {} 不支持大小比较",
+            a.type_name()
+        ))),
     }
 }
 
@@ -3008,27 +4102,27 @@ impl Compiler {
                 {
                     let stage = &line.items[0].pipeline.stages[0];
                     if stage.name == "echo" {
-                        let argc = self.compile_cmd_args(&stage.args, func_index, None)?;
+                        let argc = self.compile_cmd_args(&stage.args, func_index, None, false)?;
                         self.emit(Op::Print(argc));
                         return Ok(());
                     }
                     match self.classify_stage(&stage.name)? {
                         StageCall::Builtin(name) => {
-                            let argc = self.compile_cmd_args(&stage.args, func_index, None)?;
+                            let argc = self.compile_cmd_args(&stage.args, func_index, None, true)?;
                             self.emit(Op::BuiltinCall(name, argc));
                             self.emit(Op::Pop);
                         }
                         StageCall::Func(idx) => {
                             let params = self.callee_params(&format!("fn:{}", stage.name));
                             let argc =
-                                self.compile_cmd_args(&stage.args, func_index, params.as_deref())?;
+                                self.compile_cmd_args(&stage.args, func_index, params.as_deref(), true)?;
                             self.emit(Op::Call(idx, argc));
                             self.emit(Op::Pop);
                         }
                         StageCall::ClassCtor(idx) => {
                             let params = self.callee_params(&format!("ctor:{}", stage.name));
                             let argc =
-                                self.compile_cmd_args(&stage.args, func_index, params.as_deref())?;
+                                self.compile_cmd_args(&stage.args, func_index, params.as_deref(), true)?;
                             self.emit(Op::Construct(idx, argc));
                             self.emit(Op::Pop);
                         }
@@ -3039,7 +4133,7 @@ impl Compiler {
                             }
                             let params = self.callee_params(&format!("method:{}", method));
                             let argc =
-                                self.compile_cmd_args(&stage.args, func_index, params.as_deref())?;
+                                self.compile_cmd_args(&stage.args, func_index, params.as_deref(), true)?;
                             self.emit(Op::MethodCall(method, argc));
                             self.emit(Op::Pop);
                         }
@@ -3062,9 +4156,35 @@ impl Compiler {
             // 接口与类型别名已由 parser 完成展开/消解，VM 不再产生运行时绑定。
             Stmt::Interface(_) | Stmt::TypeAlias(_) => Ok(()),
             Stmt::Class(_) => Ok(()),
-            Stmt::Import { .. } | Stmt::Module { .. } => Err(compile_err(
-                "vm: 暂不支持 module/import（请使用 mynux run）",
-            )),
+            Stmt::Import { name, span } => match import_decision(name) {
+                ImportDecision::Ok(short) => {
+                    let slot = self.global_slots.get(&short).copied().map(|g| g.slot);
+                    match slot {
+                        Some(slot) => {
+                            if self.defined_globals.contains(&short) {
+                                self.emit(Op::RedeclareError(short.clone()));
+                            } else {
+                                self.emit(Op::PushModule(short.clone()));
+                                self.emit(Op::DefineGlobal(slot));
+                                self.defined_globals.insert(short.clone());
+                                self.current_scope_mut()
+                                    .insert(short.clone(), LocalSlot { slot });
+                            }
+                            Ok(())
+                        }
+                        None => Err(compile_err(self.err(
+                            *span,
+                            &format!("vm: 导入绑定 '{}' 未占槽", short),
+                        ))),
+                    }
+                }
+                ImportDecision::Runtime(msg) => {
+                    self.emit(Op::ImportRuntimeError(msg));
+                    Ok(())
+                }
+                ImportDecision::Unsupported(msg) => Err(compile_err(self.err(*span, &msg))),
+            },
+            Stmt::Module { .. } => Err(compile_err("vm: 暂不支持 module 定义（请使用 mynux run）")),
             Stmt::Function(_) => Ok(()),
         }
     }
@@ -3153,11 +4273,47 @@ impl Compiler {
         if let Some(rest) = name.strip_prefix("text.") {
             return Ok(StageCall::Builtin(format!("text.{}", rest)));
         }
+        if let Some(rest) = name.strip_prefix("regex.") {
+            return Ok(StageCall::Builtin(format!("regex.{}", rest)));
+        }
+        if let Some(rest) = name.strip_prefix("csv.") {
+            return Ok(StageCall::Builtin(format!("csv.{}", rest)));
+        }
+        if let Some(rest) = name.strip_prefix("net.") {
+            return Ok(StageCall::Builtin(format!("net.{}", rest)));
+        }
+        if let Some(rest) = name.strip_prefix("crawl.") {
+            return Ok(StageCall::Builtin(format!("crawl.{}", rest)));
+        }
+        if let Some(rest) = name.strip_prefix("math.") {
+            return Ok(StageCall::Builtin(format!("math.{}", rest)));
+        }
+        if let Some(rest) = name.strip_prefix("json.") {
+            return Ok(StageCall::Builtin(format!("json.{}", rest)));
+        }
         if let Some(rest) = name.strip_prefix("std.collections.") {
             return Ok(StageCall::Builtin(format!("collections.{}", rest)));
         }
         if let Some(rest) = name.strip_prefix("std.text.") {
             return Ok(StageCall::Builtin(format!("text.{}", rest)));
+        }
+        if let Some(rest) = name.strip_prefix("std.regex.") {
+            return Ok(StageCall::Builtin(format!("regex.{}", rest)));
+        }
+        if let Some(rest) = name.strip_prefix("std.csv.") {
+            return Ok(StageCall::Builtin(format!("csv.{}", rest)));
+        }
+        if let Some(rest) = name.strip_prefix("std.net.") {
+            return Ok(StageCall::Builtin(format!("net.{}", rest)));
+        }
+        if let Some(rest) = name.strip_prefix("std.crawl.") {
+            return Ok(StageCall::Builtin(format!("crawl.{}", rest)));
+        }
+        if let Some(rest) = name.strip_prefix("std.math.") {
+            return Ok(StageCall::Builtin(format!("math.{}", rest)));
+        }
+        if let Some(rest) = name.strip_prefix("std.json.") {
+            return Ok(StageCall::Builtin(format!("json.{}", rest)));
         }
         if let Some(rest) = name.strip_prefix("std.") {
             return Err(compile_err(format!(
@@ -3219,7 +4375,7 @@ impl Compiler {
         }
         match self.classify_stage(&stage.name)? {
             StageCall::Builtin(name) => {
-                let argc = self.compile_cmd_args(&stage.args, func_index, None)?;
+                let argc = self.compile_cmd_args(&stage.args, func_index, None, true)?;
                 match name.as_str() {
                     "collections.list" => self.emit(Op::MakeList(argc)),
                     "collections.map" => self.emit(Op::MakeMap(argc)),
@@ -3229,12 +4385,12 @@ impl Compiler {
             }
             StageCall::Func(idx) => {
                 let params = self.callee_params(&format!("fn:{}", stage.name));
-                let argc = self.compile_cmd_args(&stage.args, func_index, params.as_deref())?;
+                let argc = self.compile_cmd_args(&stage.args, func_index, params.as_deref(), true)?;
                 self.emit(Op::Call(idx, argc));
             }
             StageCall::ClassCtor(idx) => {
                 let params = self.callee_params(&format!("ctor:{}", stage.name));
-                let argc = self.compile_cmd_args(&stage.args, func_index, params.as_deref())?;
+                let argc = self.compile_cmd_args(&stage.args, func_index, params.as_deref(), true)?;
                 self.emit(Op::Construct(idx, argc));
             }
             StageCall::Method(path, method) => {
@@ -3243,7 +4399,7 @@ impl Compiler {
                     self.emit(Op::MemberGet(seg.clone()));
                 }
                 let params = self.callee_params(&format!("method:{}", method));
-                let argc = self.compile_cmd_args(&stage.args, func_index, params.as_deref())?;
+                let argc = self.compile_cmd_args(&stage.args, func_index, params.as_deref(), true)?;
                 self.emit(Op::MethodCall(method, argc));
             }
         }
@@ -3272,6 +4428,7 @@ impl Compiler {
         args: &[Arg],
         func_index: &HashMap<String, usize>,
         callee_param_types: Option<&[Option<String>]>,
+        coerce_neg_numbers: bool,
     ) -> Result<u16, VmError> {
         let mut argc = 0u16;
         let mut arg_i = 0usize;
@@ -3300,6 +4457,23 @@ impl Compiler {
                             }
                             WordPart::Lit { text, quoted } => {
                                 if !quoted {
+                                    // 裸一元负号实参（如 `math.abs -7`）与 tree `normalize_call_args`
+                                    // 对齐：内部函数/方法/std 调用按数值字面量传值；echo/外部命令
+                                    // 保持原样文本，保留 `-0` 等拼写。
+                                    if coerce_neg_numbers && text.starts_with('-') {
+                                        if let Ok(i) = text.parse::<i64>() {
+                                            self.emit(Op::PushInt(i));
+                                            argc += 1;
+                                            continue;
+                                        }
+                                        if text.contains('.') {
+                                            if let Ok(f) = text.parse::<f64>() {
+                                                self.emit(Op::PushFloat(f));
+                                                argc += 1;
+                                                continue;
+                                            }
+                                        }
+                                    }
                                     if let Ok(i) = text.parse::<i64>() {
                                         self.emit(Op::PushInt(i));
                                         argc += 1;
@@ -3338,6 +4512,23 @@ impl Compiler {
                             }
                         }
                     } else if let Some(lit) = &w.literal {
+                        // 裸一元负号由 Minus + Number 两个 token 拼接（`w.parts.len() == 2`），
+                        // 在 `w.literal` 分支处理；tree `normalize_call_args` 对非外部命令统一
+                        // 把负数字面量转为 Int/Float。
+                        if coerce_neg_numbers && !w.quoted_any && lit.starts_with('-') {
+                            if let Ok(i) = lit.parse::<i64>() {
+                                self.emit(Op::PushInt(i));
+                                argc += 1;
+                                continue;
+                            }
+                            if lit.contains('.') {
+                                if let Ok(f) = lit.parse::<f64>() {
+                                    self.emit(Op::PushFloat(f));
+                                    argc += 1;
+                                    continue;
+                                }
+                            }
+                        }
                         if self.compile_enum_dot(lit, w.span)? {
                             argc += 1;
                             continue;
@@ -3370,67 +4561,108 @@ impl Compiler {
                 Ok(())
             }
             Expr::Var(name, span) => self.compile_var(name, *span, false),
-            Expr::Member(base, field, _) => {
-                self.compile_expr(base, func_index)?;
-                self.emit(Op::MemberGet(field.clone()));
+            Expr::Member(..) => {
+                // 成员链 `a.b.c` 沿左脊迭代收集字段，避免逐节点递归占 Rust 栈。
+                let mut fields: Vec<String> = Vec::new();
+                let mut cur: &Expr = expr;
+                while let Expr::Member(b, f, _) = cur {
+                    fields.push(f.clone());
+                    cur = b.as_ref();
+                }
+                self.compile_expr(cur, func_index)?;
+                for f in fields.into_iter().rev() {
+                    self.emit(Op::MemberGet(f));
+                }
                 Ok(())
             }
             Expr::Unary(op, inner, _) => {
-                self.compile_expr(inner, func_index)?;
-                match op {
-                    UnaryOp::Neg => self.emit(Op::Neg),
-                    UnaryOp::Pos => self.emit(Op::Pos),
-                    UnaryOp::Not => self.emit(Op::Not),
-                };
+                // 一元链 `---a` 沿左脊迭代收集运算符，避免逐节点递归占 Rust 栈。
+                let mut ops: Vec<UnaryOp> = vec![*op];
+                let mut cur = inner.as_ref();
+                while let Expr::Unary(o, i, _) = cur {
+                    ops.push(*o);
+                    cur = i.as_ref();
+                }
+                self.compile_expr(cur, func_index)?;
+                for o in ops.into_iter().rev() {
+                    self.emit(match o {
+                        UnaryOp::Neg => Op::Neg,
+                        UnaryOp::Pos => Op::Pos,
+                        UnaryOp::Not => Op::Not,
+                    });
+                }
                 Ok(())
             }
-            Expr::Binary(left, op, right, _) => match op {
-                BinOp::And => {
-                    self.compile_expr(left, func_index)?;
-                    let j = self.emit(Op::JumpIfFalseKeep(0));
-                    self.emit(Op::Pop);
-                    self.compile_expr(right, func_index)?;
-                    self.emit(Op::CheckBool);
-                    let end = self.here();
-                    self.patch_jump(j, end);
+            Expr::Binary(left, op, right, _) => {
+                if is_short_circuit(*op) {
+                    self.compile_short_circuit_chain(left, *op, right, func_index)
+                } else {
+                    // 算术/比较二元链 `((a+b)+c)+…` 沿左脊迭代收集 (op, 右操作数)，
+                    // 编译深度不随链长增长；左深链在 VM 编译期不再递归爆栈。
+                    let mut spine: Vec<(BinOp, &Expr)> = Vec::new();
+                    let mut cur: &Expr = expr;
+                    while let Expr::Binary(l, op2, r, _) = cur {
+                        if is_short_circuit(*op2) {
+                            break;
+                        }
+                        spine.push((*op2, r.as_ref()));
+                        cur = l.as_ref();
+                    }
+                    self.compile_expr(cur, func_index)?;
+                    for (op, right) in spine.into_iter().rev() {
+                        self.compile_expr(right, func_index)?;
+                        self.emit(bin_opcode(op));
+                    }
                     Ok(())
                 }
-                BinOp::Or => {
-                    self.compile_expr(left, func_index)?;
-                    let j = self.emit(Op::JumpIfTrueKeep(0));
-                    self.emit(Op::Pop);
-                    self.compile_expr(right, func_index)?;
-                    self.emit(Op::CheckBool);
-                    let end = self.here();
-                    self.patch_jump(j, end);
-                    Ok(())
-                }
-                _ => {
-                    self.compile_expr(left, func_index)?;
-                    self.compile_expr(right, func_index)?;
-                    let opcode = match op {
-                        BinOp::Add => Op::Add,
-                        BinOp::Sub => Op::Sub,
-                        BinOp::Mul => Op::Mul,
-                        BinOp::Div => Op::Div,
-                        BinOp::Mod => Op::Mod,
-                        BinOp::Eq => Op::Eq,
-                        BinOp::Ne => Op::Ne,
-                        BinOp::Lt => Op::Lt,
-                        BinOp::Gt => Op::Gt,
-                        BinOp::Le => Op::Le,
-                        BinOp::Ge => Op::Ge,
-                        BinOp::And | BinOp::Or => unreachable!(),
-                    };
-                    self.emit(opcode);
-                    Ok(())
-                }
-            },
+            }
             Expr::InlineCommand(pipe, _) => self.compile_inline_pipeline(pipe, func_index),
+            Expr::Await(_, span) => Err(compile_err(
+                self.err(*span, "vm: 暂不支持 await（异步运行时接线中）"),
+            )),
             Expr::CommandSubst(_, span) | Expr::CommandExpr(_, span) => Err(compile_err(
                 self.err(*span, "vm: 暂不支持命令替换/capture/run"),
             )),
         }
+    }
+
+    /// 短路与/或左深链 `e1 && e2 && …` 迭代发射：语义与逐节点短路一致，
+    /// 左脊收集右操作数后统一回填跳转目标，避免沿左子树递归占栈。
+    fn compile_short_circuit_chain(
+        &mut self,
+        left: &Expr,
+        op: BinOp,
+        right: &Expr,
+        func_index: &HashMap<String, usize>,
+    ) -> Result<(), VmError> {
+        let mut spine: Vec<&Expr> = Vec::new();
+        let mut cur = left;
+        while let Expr::Binary(l, op2, r, _) = cur {
+            if *op2 != op {
+                break;
+            }
+            spine.push(r.as_ref());
+            cur = l.as_ref();
+        }
+        spine.push(right);
+        self.compile_expr(cur, func_index)?;
+        let mut end_jumps: Vec<usize> = Vec::new();
+        for right in spine.into_iter() {
+            let j = self.emit(match op {
+                BinOp::And => Op::JumpIfFalseKeep(0),
+                BinOp::Or => Op::JumpIfTrueKeep(0),
+                other => unreachable!("非短路运算符 {:?}", other),
+            });
+            self.emit(Op::Pop);
+            self.compile_expr(right, func_index)?;
+            self.emit(Op::CheckBool);
+            end_jumps.push(j);
+        }
+        let end = self.here();
+        for j in end_jumps {
+            self.patch_jump(j, end);
+        }
+        Ok(())
     }
 
     fn compile_var(&mut self, name: &str, span: Span, loose: bool) -> Result<(), VmError> {
@@ -3740,9 +4972,10 @@ function main {
 
     #[test]
     fn compile_error_is_classified_as_compile() {
-        // 不被 VM 支持的语言结构（module/import）在编译期拒绝，归类为 Compile。
+        // tree 已知但 VM 尚未接入的模块在编译期拒绝，归类为 Compile（退出码 2），
+        // 不在执行中途回退；collections/text 已接入，这里用未接入的 std.fs 做负例。
         let src = r#"
-import std.collections
+import std.fs
 
 function main {
     echo "ok"
@@ -4280,5 +5513,309 @@ function main {
 "#;
         let out = run(fact).expect("factorial run");
         assert_eq!(out.output.trim(), "fact: 2432902008176640000");
+    }
+
+    #[test]
+    fn eq_deep_nesting_and_cycles_do_not_overflow() {
+        // 生产运行在 64MB 栈上；测试主线程默认栈较小，这里显式放大栈后再跑深嵌套用例。
+        let child = std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                let nest = |depth: usize| {
+                    let mut v = gc_list(vec![Value::Int(1)]);
+                    for _ in 0..depth {
+                        let rc = match &v {
+                            Value::List(l) => l.clone(),
+                            _ => unreachable!(),
+                        };
+                        v = gc_list(vec![Value::List(rc)]);
+                    }
+                    v
+                };
+                // 800 层嵌套：在 MAX_EQ_DEPTH 之内，正常结构相等必须成立。
+                let a = nest(800);
+                let b = nest(800);
+                assert!(eq_value(&a, &b), "800 层嵌套应结构相等");
+
+                // 超深嵌套（3000 层）：深度守卫截断比较，不允许在 Rust 栈上爆栈；返回不等而非 panic。
+                let deep = nest(3000);
+                let deep2 = nest(3000);
+                assert!(!eq_value(&deep, &deep2));
+
+                // 自引用列表：共归纳相等，回溯到同一对容器时视为相等。
+                let cyc = gc_list(vec![]);
+                let rc = match &cyc {
+                    Value::List(l) => l.clone(),
+                    _ => unreachable!(),
+                };
+                rc.borrow_mut().push(cyc.clone());
+                assert!(eq_value(&cyc, &cyc));
+
+                // 普通相等：列表同构相等。
+                let x = gc_list(vec![Value::Int(1), Value::Int(2)]);
+                let y = gc_list(vec![Value::Int(1), Value::Int(2)]);
+                assert!(eq_value(&x, &y));
+            })
+            .expect("spawn 大栈线程");
+        child.join().expect("join 大栈线程");
+    }
+
+    #[test]
+    fn collections_text_free_functions_dispatch() {
+        let src = r#"
+import std.collections
+import std.text
+function main {
+    let nums collections.list 3 1 4 1 5
+    echo "sort:" (collections.sort $nums)
+    echo "reverse:" (collections.reverse $nums)
+    echo "slice:" (collections.slice $nums 1 4)
+    let words collections.list "banana" "apple" "cherry"
+    echo "sort-text:" (collections.sort $words)
+    let parts collections.list "a" "b" "c"
+    echo "join:" (text.join $parts "-")
+    echo "fi:" (text.from_int (-42))
+    echo "ff:" (text.from_float 2.5)
+    let t (1 < 2)
+    let f (3 < 2)
+    echo "fb-true:" (text.from_bool $t)
+    echo "fb-false:" (text.from_bool $f)
+}
+"#;
+        let out = run(src).expect("free fns run");
+        assert_eq!(
+            out.output.trim(),
+            [
+                "sort: [1, 1, 3, 4, 5]",
+                "reverse: [5, 1, 4, 1, 3]",
+                "slice: [1, 4, 1]",
+                "sort-text: [\"apple\", \"banana\", \"cherry\"]",
+                "join: a-b-c",
+                "fi: -42",
+                "ff: 2.5",
+                "fb-true: true",
+                "fb-false: false",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn async_function_and_await_rejected_at_compile_time() {
+        // 直接构造 AST，绕开 parser 仍在接线的 async 语法表面（A3 分区），
+        // 验证 VM 编译期判定：async 函数 / await 表达式在执行前拒绝（rc=2，无部分执行）。
+        let span = Span::default();
+        let async_def = FunctionDef {
+            name: "main".into(),
+            params: vec![],
+            returns: None,
+            body: Block { stmts: vec![], span },
+            is_pub: false,
+            span,
+            type_params: vec![],
+            is_async: true,
+        };
+        let program = Program {
+            items: vec![Stmt::Function(async_def)],
+        };
+        let err = compile_program_detailed(&program).expect_err("async 函数应被拒绝");
+        assert_eq!(err.kind, VmErrorKind::Compile);
+        assert!(err.message.contains("async"), "{}", err.message);
+
+        let await_expr = Expr::Await(
+            Box::new(Expr::Var("other".into(), span)),
+            span,
+        );
+        let program2 = Program {
+            items: vec![Stmt::Expr { expr: await_expr, span }],
+        };
+        let err2 = compile_program_detailed(&program2).expect_err("await 应被拒绝");
+        assert_eq!(err2.kind, VmErrorKind::Compile);
+        assert!(err2.message.contains("await"), "{}", err2.message);
+    }
+
+    // ---------------- std.math 纯计算分派（与 tree stdmod 对齐） ----------------
+
+    #[test]
+    fn math_free_functions_dispatch() {
+        let src = r#"
+import std.math
+function main {
+    echo "abs-i:" (math.abs (-7))
+    echo "abs-f:" (math.abs (-3.5))
+    echo "max-i:" (math.max 12 7)
+    echo "min-i:" (math.min 12 7)
+    echo "max-f:" (math.max 2.5 2.75)
+    echo "min-f:" (math.min 2.5 2.75)
+    echo "sqrt-i:" (math.sqrt 9)
+    echo "sqrt-f:" (math.sqrt 2.0)
+    echo "floor-i:" (math.floor 5)
+    echo "floor-f:" (math.floor 5.9)
+    echo "floor-neg:" (math.floor (-2.3))
+}
+"#;
+        let out = run(src).expect("math free fns run");
+        assert_eq!(
+            out.output.trim(),
+            [
+                "abs-i: 7",
+                "abs-f: 3.5",
+                "max-i: 12",
+                "min-i: 7",
+                "max-f: 2.75",
+                "min-f: 2.5",
+                "sqrt-i: 3.0",
+                "sqrt-f: 1.4142135623730951",
+                "floor-i: 5",
+                "floor-f: 5",
+                "floor-neg: -3",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn math_mixed_int_float_is_type_error() {
+        let src = r#"
+import std.math
+function main {
+    echo (math.max 1 2.5)
+}
+"#;
+        let err = run(src).expect_err("Int/Float 混合应报 TypeError");
+        assert_eq!(err.kind, VmErrorKind::TypeError);
+        assert_eq!(err.cli_code(), 2);
+        assert!(err.message.contains("不允许 Int 与 Float 隐式混合"), "{}", err.message);
+    }
+
+    #[test]
+    fn math_sqrt_negative_is_runtime_error() {
+        let src = r#"
+import std.math
+function main {
+    echo (math.sqrt (-4))
+}
+"#;
+        let err = run(src).expect_err("负开方应报 RuntimeError");
+        assert_eq!(err.kind, VmErrorKind::Runtime);
+        assert_eq!(err.cli_code(), 1);
+        assert!(err.message.contains("实数平方根不存在"), "{}", err.message);
+    }
+
+    #[test]
+    fn math_non_number_is_type_error() {
+        let src = r#"
+import std.math
+function main {
+    echo (math.abs "x")
+}
+"#;
+        let err = run(src).expect_err("非数值应报 TypeError");
+        assert_eq!(err.kind, VmErrorKind::TypeError);
+        assert!(err.message.contains("需要 Int 或 Float"), "{}", err.message);
+    }
+
+    // ---------------- std.json 纯数据分派（与 tree stdmod 对齐） ----------------
+
+    #[test]
+    fn json_parse_stringify_roundtrip() {
+        let src = r#"
+import std.json
+import std.collections
+function main {
+    let j json.parse "{\"a\": 1, \"b\": [true, null, \"s\"], \"c\": 2.5}"
+    echo "a:" $j.a
+    echo "b1:" (collections.get $j.b 1)
+    echo "str:" (json.stringify $j)
+    echo "arr:" (json.stringify (collections.list 1 2 3))
+    echo "null:" (json.stringify null)
+    echo "bool:" (json.stringify true)
+    echo "text:" (json.stringify "hi")
+}
+"#;
+        let out = run(src).expect("json roundtrip run");
+        assert_eq!(
+            out.output.trim(),
+            [
+                "a: 1",
+                "b1: null",
+                "str: {\"a\":1,\"b\":[true,null,\"s\"],\"c\":2.5}",
+                "arr: [1,2,3]",
+                "null: \"null\"",
+                "bool: \"true\"",
+                "text: \"hi\"",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn json_bad_parse_is_runtime_error() {
+        let src = r#"
+import std.json
+function main {
+    echo (json.parse "{oops")
+}
+"#;
+        let err = run(src).expect_err("非法 JSON 应报 RuntimeError");
+        assert_eq!(err.kind, VmErrorKind::Runtime);
+        assert_eq!(err.cli_code(), 1);
+        assert!(err.message.contains("JSON 解析失败"), "{}", err.message);
+    }
+
+    #[test]
+    fn json_object_is_unsupported_type() {
+        let src = r#"
+import std.json
+class P {
+    field x Int
+    constructor x:Int { set self.x x }
+}
+function main {
+    let p P 3
+    echo (json.stringify $p)
+}
+"#;
+        let err = run(src).expect_err("Object 不能 JSON 序列化");
+        assert_eq!(err.kind, VmErrorKind::TypeError);
+        assert_eq!(err.cli_code(), 2);
+        assert!(err.message.contains("不支持类型 Object"), "{}", err.message);
+    }
+
+    #[test]
+    fn json_cycle_list_does_not_panic() {
+        let cyc = gc_list(vec![]);
+        let rc = match &cyc {
+            Value::List(l) => l.clone(),
+            _ => unreachable!(),
+        };
+        rc.borrow_mut().push(cyc.clone());
+        let mut path = HashSet::new();
+        let err = value_to_json(&cyc, &mut path).expect_err("自引用列表应报循环引用");
+        assert_eq!(err.kind, VmErrorKind::TypeError);
+        assert!(err.message.contains("循环引用"), "{}", err.message);
+    }
+
+    #[test]
+    fn math_json_imports_supported_other_std_rejected() {
+        // math/json 已接入：导入并调用不报错。
+        let ok = r#"
+import std.math
+import std.json
+import std.collections
+function main {
+    echo (math.abs (-7))
+    echo (json.stringify (collections.list 1))
+}
+"#;
+        assert!(run(ok).is_ok());
+
+        // 其余有副作用/OS 资源模块仍在编译期受控拒绝（rc=2）。
+        for mod_name in ["std.fs", "std.process", "std.time", "std.random"] {
+            let src = format!("import {}\nfunction main {{ echo \"ok\" }}", mod_name);
+            let err = run(&src).expect_err(&format!("{} 应在编译期拒绝", mod_name));
+            assert_eq!(err.kind, VmErrorKind::Compile);
+            assert_eq!(err.cli_code(), 2);
+        }
     }
 }

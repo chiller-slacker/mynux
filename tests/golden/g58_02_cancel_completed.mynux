@@ -1,0 +1,16 @@
+async function mk v:Text returns:Text {
+    return "got:" + v
+}
+
+function main {
+    let f (mk "hi")
+    let x (await f)
+    echo "await:" $x
+    let c1 (f.cancel)
+    echo "c1:" $c1
+    let c2 (f.cancel)
+    echo "c2:" $c2
+    let y (await f)
+    echo "re:" $y
+    return 0
+}

@@ -1,0 +1,45 @@
+import std.collections
+import std.text
+
+function main {
+    let nums collections.list 3 1 4 1 5 9 2 6
+    echo "sort:" (collections.sort $nums)
+    echo "reverse:" (collections.reverse $nums)
+    echo "slice:" (collections.slice $nums 1 4)
+
+    let words collections.list "banana" "apple" "cherry"
+    echo "sort-text:" (collections.sort $words)
+
+    let parts collections.list "a" "b" "c"
+    echo "join:" (text.join $parts "-")
+    echo "from-int:" (text.from_int (-42))
+    echo "from-float:" (text.from_float 2.5)
+    let t (1 < 2)
+    let f (3 < 2)
+    echo "from-bool-true:" (text.from_bool $t)
+    echo "from-bool-false:" (text.from_bool $f)
+
+    try {
+        echo (collections.sort (collections.list 1 "a"))
+    } catch e {
+        echo "err-sort-mixed:" $e.message
+    }
+
+    try {
+        echo (collections.slice $nums 1 20)
+    } catch e {
+        echo "err-slice-range:" $e.message
+    }
+
+    try {
+        echo (text.from_int 2.5)
+    } catch e {
+        echo "err-fromint:" $e.message
+    }
+
+    try {
+        echo (text.from_bool 1)
+    } catch e {
+        echo "err-frombool:" $e.message
+    }
+}

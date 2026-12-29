@@ -28,6 +28,7 @@ pub fn value_id(v: &Value) -> Option<ObjectId> {
         Value::Function(f) => Some(id_of(f)),
         Value::Class(c) => Some(id_of(c)),
         Value::Module(m) => Some(id_of(m)),
+        Value::Enum(e) => Some(id_of(e)),
         _ => None,
     }
 }
@@ -323,6 +324,44 @@ impl Allocation for ModuleAlloc {
 // Registration
 // ----------------------------------------------------------------------
 
+struct EnumAlloc {
+    weak: Weak<EnumValue>,
+    id: ObjectId,
+}
+
+impl EnumAlloc {
+    fn new(e: &Rc<EnumValue>) -> Self {
+        Self {
+            weak: Rc::downgrade(e),
+            id: id_of(e),
+        }
+    }
+}
+
+impl Allocation for EnumAlloc {
+    fn id(&self) -> ObjectId {
+        self.id
+    }
+    fn strong_count(&self) -> usize {
+        self.weak.strong_count()
+    }
+    fn trace(&self, edges: &mut Vec<ObjectId>) {
+        if let Some(e) = self.weak.upgrade() {
+            for v in e.payload.iter() {
+                if let Some(id) = value_id(v) {
+                    edges.push(id);
+                }
+            }
+        }
+    }
+    fn clear(&self) {
+        // Immutable allocation: no interior edges to break on drop.
+    }
+    fn kind(&self) -> &'static str {
+        "enum"
+    }
+}
+
 /// Register a bare lexical environment.
 pub fn register_env(env: &Env) {
     let _ = mynux_gc::register(Box::new(EnvAlloc::new(env)));
@@ -337,6 +376,7 @@ pub fn register_value(v: &Value) {
         Value::Function(f) => mynux_gc::register(Box::new(FunctionAlloc::new(f))),
         Value::Class(c) => mynux_gc::register(Box::new(ClassAlloc::new(c))),
         Value::Module(m) => mynux_gc::register(Box::new(ModuleAlloc::new(m))),
+        Value::Enum(e) => mynux_gc::register(Box::new(EnumAlloc::new(e))),
         _ => return,
     };
     let _ = allocated;

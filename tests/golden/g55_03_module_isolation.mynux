@@ -1,0 +1,16 @@
+import app.inherit_w4.iw4_moda
+import app.inherit_w4.iw4_modb
+
+class Alpha extends iw4_moda.Base {
+}
+
+class Beta extends iw4_modb.Base {
+}
+
+function main {
+    let a Alpha "one"
+    let b Beta "two"
+    echo (a.describe)
+    echo (b.describe)
+    return 0
+}

@@ -3,6 +3,7 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use mynux_ast::Stmt;
 use mynux_parser::parse_program;
@@ -11,25 +12,49 @@ use mynux_runtime::{new_env, Runtime};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// CLI 侧可选阶段计时探针：受 `MNUX_CLI_PROFILE=1` 控制；默认关闭，
+/// 不改变程序输出、退出码与默认路径。与运行时侧 `MNUX_RUNTIME_PROFILE`
+/// 互补（进程创建/CLI 初始化/解析/Resovler/编译/错误渲染归本侧），
+/// 命名前缀避免与其 runtime 探针冲突。
+fn cli_profile_enabled() -> bool {
+    env::var("MNUX_CLI_PROFILE")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false)
+}
+
+/// 记录一个阶段耗时；探针关闭时为零开销（仅一次 env 读取）。
+fn prof_log(seg: &str, started: Instant) {
+    if cli_profile_enabled() {
+        eprintln!(
+            "mynux-cli-profile: {:<16} {:.3} ms",
+            seg,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
 fn main() {
     let code = real_main();
     std::process::exit(code);
 }
 
 fn real_main() -> i32 {
+    let cli_start = Instant::now();
     let args: Vec<String> = env::args().skip(1).collect();
+    prof_log("argv", cli_start);
     if args.is_empty() {
         print_usage();
+        prof_log("exit", cli_start);
         return 2;
     }
-    match args[0].as_str() {
+    let code = match args[0].as_str() {
         "--version" | "-V" | "version" => {
             println!(
-                "mynux {} (Mynux 0.4 command-first language; Rust tree-walk interpreter + bytecode VM + Cranelift native + cycle GC)",
+                "mynux {} (Mynux 0.5 command-first language; Rust tree-walk interpreter + bytecode VM + Cranelift native + cycle GC)",
                 VERSION
             );
             println!(
-                "build: workspace crates 13; target: {}",
+                "build: target: {}",
                 std::env::consts::OS
             );
             0
@@ -42,19 +67,31 @@ fn real_main() -> i32 {
                 0
             }
         }
-        "run" => {
-            if args.len() < 2 {
-                eprintln!("mynux: run 需要一个 .mynux 文件");
-                return 2;
+        "run" => match parse_max_steps(&args[1..]) {
+            Ok((max_steps, rest)) => {
+                let file = match rest.first() {
+                    Some(f) => f,
+                    None => {
+                        eprintln!("mynux: run 需要一个 .mynux 文件");
+                        return 2;
+                    }
+                };
+                cmd_run(Path::new(file), max_steps)
             }
-            cmd_run(Path::new(&args[1]))
-        }
+            Err(e) => {
+                eprintln!("mynux run: {}", e);
+                2
+            }
+        },
         "check" => {
-            if args.len() < 2 {
-                eprintln!("mynux: check 需要一个 .mynux 文件");
-                return 2;
+            let (strict, rest) = parse_flag(&args[1..], "--strict-borrow");
+            match rest.first() {
+                Some(f) => cmd_check(Path::new(f), strict),
+                None => {
+                    eprintln!("mynux: check 需要一个 .mynux 文件");
+                    2
+                }
             }
-            cmd_check(Path::new(&args[1]))
         }
         "repl" => cmd_repl(),
         "commands" => cmd_commands(args.get(1).map(|s| Path::new(s))),
@@ -62,20 +99,34 @@ fn real_main() -> i32 {
         "test" => cmd_test(&args[1..]),
         "vm" => cmd_vm(&args[1..]),
         "native" => cmd_native(&args[1..]),
+        "pkg" => cmd_pkg(&args[1..]),
+        "lsp" => cmd_forward("mynux-lsp", &args[1..]),
+        "debug" => cmd_forward("mynux-dbg", &args[1..]),
+        "prof" => cmd_forward("mynux-prof", &args[1..]),
+        "aot" => match parse_max_steps(&args[1..]) {
+            Ok((_, _)) => cmd_forward("mynux-aot", &args[1..]),
+            Err(e) => {
+                eprintln!("mynux aot: {}", e);
+                2
+            }
+        },
+        "crawl" => cmd_crawl(&args[1..]),
         other => {
             eprintln!("mynux: 未知子命令 '{}'", other);
-            eprintln!("可用：run、check、repl、commands、which、help、test、vm、native、--version");
+            eprintln!("可用：run、check、repl、commands、which、help、test、vm、native、aot、pkg、lsp、debug、prof、crawl、--version");
             2
         }
-    }
+    };
+    prof_log("exit", cli_start);
+    code
 }
 
 fn print_usage() {
-    println!("Mynux 0.4 —— 以 Linux 命令为源语法的命令式语言");
+    println!("Mynux 0.5 —— 以 Linux 命令为源语法的命令式语言");
     println!();
     println!("用法：");
-    println!("  mynux run <file.mynux>          执行源文件（自动调用入口 main）");
-    println!("  mynux check <file.mynux>        只做词法/语法/名字检查，不执行");
+    println!("  mynux run [--max-steps N] <file.mynux>  执行源文件（自动调用入口 main）；--max-steps 设置步数上限");
+    println!("  mynux check [--strict-borrow] <file.mynux>  只做词法/语法/名字检查，不执行；--strict-borrow 开启借用/所有权静态诊断");
     println!("  mynux repl                      交互式会话（共享变量、cwd、环境变量）");
     println!("  mynux commands [file.mynux]     列出关键字、内建、用户符号与 PATH 外部命令");
     println!("  mynux which [--file f] <name>   显示命令名解析结果");
@@ -83,8 +134,16 @@ fn print_usage() {
     println!("  mynux test [tests_dir]          运行 golden、vm、native 与 Linux 回归对照");
     println!("  mynux vm [--max-steps N] <file.mynux>");
     println!("                                  用字节码 VM 执行纯语言子集；--max-steps 设置步数上限（默认 1000 万）");
-    println!("  mynux native [--explain] <file.mynux>");
+    println!("  mynux native [--explain] [--max-steps N] <file.mynux>");
     println!("                                  字节码经 Cranelift JIT 执行可证明纯计算子集；不支持时回退 run；--explain 输出命中/回退说明");
+    println!("  mynux aot <src.mynux> -o <out> [--max-steps N] [--explain]");
+    println!("                                  编译为独立可执行制品（PE32+/静态 ELF64）；不嵌入解释器，构建期失败退出 1");
+    println!("  mynux lsp                       启动 LSP 语言服务（JSON-RPC over stdio），透明代理 mynux-lsp");
+    println!("  mynux debug                      DAP 风格调试会话，透明代理 mynux-dbg；程序路径/断点经 DAP launch/setBreakpoints 传入");
+    println!("  mynux prof <file.mynux> [--json <out.json>]");
+    println!("                                  运行 profiler 并输出文本报告（--json 另写 JSON 报告），透明代理 mynux-prof");
+    println!("  mynux pkg <subcommand> [...]     包管理（add/install/verify/list/remove/prune），详见 mynux pkg --help");
+    println!("  mynux crawl fetch <url> [...]    单次只读 GET；mynux crawl <url> [--max-pages N ...] 多页编排，详见 mynux crawl --help");
     println!("  mynux --version                 打印版本与构建信息");
 }
 
@@ -112,8 +171,9 @@ fn print_source_excerpt(src: &str, line: u32, col: u32) {
     }
 }
 
-fn cmd_run(path: &Path) -> i32 {
+fn cmd_run(path: &Path, max_steps: Option<u64>) -> i32 {
     let path = absolute(path);
+    let t_read = Instant::now();
     let src = match fs::read_to_string(&path) {
         Ok(s) => s,
         Err(e) => {
@@ -121,53 +181,524 @@ fn cmd_run(path: &Path) -> i32 {
             return 2;
         }
     };
+    prof_log("read", t_read);
+    let t_parse = Instant::now();
     let program = match parse_program(&src) {
         Ok(p) => p,
         Err(errs) => {
             print_parse_errors(&path, &src, &errs);
+            prof_log("parse", t_parse);
             return 2;
         }
     };
+    prof_log("parse", t_parse);
     run_on_large_stack(move || {
+        let t_exec = Instant::now();
         let mut rt = Runtime::new(path);
+        if let Some(n) = max_steps {
+            rt.set_max_steps(n);
+        }
         let source_label = rt.main_path.to_string_lossy().to_string();
         rt.register_source(source_label, &src);
         let root_env = new_env(None);
-        match rt.run_program_in_env(&program, root_env) {
+        let result = rt.run_program_in_env(&program, root_env);
+        prof_log("exec", t_exec);
+        match result {
             Ok(code) => code,
             Err(e) => {
+                let t_render = Instant::now();
                 eprintln!("mynux: {}", mynux_runtime::render_error(&e, rt.sources()));
+                prof_log("error-render", t_render);
                 e.cli_code
             }
         }
     })
 }
 
-fn run_on_large_stack<F>(f: F) -> i32
-where
-    F: FnOnce() -> i32 + Send + 'static,
-{
-    const STACK_SIZE: usize = 64 * 1024 * 1024;
-    match std::thread::Builder::new()
-        .name("mynux-runtime".to_string())
-        .stack_size(STACK_SIZE)
-        .spawn(f)
-    {
-        Ok(handle) => match handle.join() {
-            Ok(code) => code,
-            Err(_) => {
-                eprintln!("mynux: RuntimeError: 运行时线程异常终止");
-                1
+/// 解析单个布尔旗标；返回 (是否出现, 剩余位置参数)。
+fn parse_flag(args: &[String], name: &str) -> (bool, Vec<String>) {
+    let mut present = false;
+    let mut rest: Vec<String> = Vec::new();
+    for a in args {
+        if a == name {
+            present = true;
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    (present, rest)
+}
+
+/// 解析 `--max-steps N`（含 `--max-steps=N` 形式）；返回 (步数上限, 剩余位置参数)。
+/// 非法/缺省值返回用法错误描述。
+fn parse_max_steps(args: &[String]) -> Result<(Option<u64>, Vec<String>), String> {
+    let mut max_steps: Option<u64> = None;
+    let mut rest: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--max-steps" {
+            match args.get(i + 1) {
+                Some(v) => match v.parse::<u64>() {
+                    Ok(n) if n > 0 => max_steps = Some(n),
+                    _ => return Err(format!("--max-steps 需要正整数，实际 '{}'", v)),
+                },
+                None => return Err("--max-steps 缺少数值参数".to_string()),
             }
-        },
+            i += 2;
+        } else if let Some(v) = arg.strip_prefix("--max-steps=") {
+            match v.parse::<u64>() {
+                Ok(n) if n > 0 => max_steps = Some(n),
+                _ => return Err(format!("--max-steps 需要正整数，实际 '{}'", v)),
+            }
+            i += 1;
+        } else {
+            rest.push(arg.clone());
+            i += 1;
+        }
+    }
+    Ok((max_steps, rest))
+}
+
+/// 在当前可执行文件同目录、`bin/` 子目录（发布包布局）及测试构建布局定位工具二进制。
+fn locate_tool(name: &str) -> Option<PathBuf> {
+    let suffix = if cfg!(windows) { ".exe" } else { "" };
+    let env_key = format!("CARGO_BIN_EXE_{}", name.replace('-', "_"));
+    if let Ok(v) = env::var(&env_key) {
+        let p = PathBuf::from(v);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let file_name = format!("{}{}", name, suffix);
+    let candidates: Vec<PathBuf> = if let Ok(exe) = env::current_exe() {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Some(dir) = exe.parent() {
+            dirs.push(dir.to_path_buf());
+            dirs.push(dir.join("bin"));
+            if let Some(parent) = dir.parent() {
+                dirs.push(parent.to_path_buf());
+                dirs.push(parent.join("debug"));
+            }
+        }
+        dirs.into_iter().map(|d| d.join(&file_name)).collect()
+    } else {
+        Vec::new()
+    };
+    for p in candidates {
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// 透明转发到同目录工具二进制（lsp / debug / prof / aot）：stdin/stdout/stderr 与退出码透传，
+/// 本层不向 stdout 打印额外内容；二进制缺失或启动失败退出码 1。
+fn cmd_forward(tool: &str, args: &[String]) -> i32 {
+    let exe = match locate_tool(tool) {
+        Some(p) => p,
+        None => {
+            eprintln!("mynux: 找不到工具二进制 '{}'（应与 mynux 同目录或位于其 bin/ 下）", tool);
+            return 1;
+        }
+    };
+    match Command::new(&exe)
+        .args(args)
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .status()
+    {
+        Ok(status) => status.code().unwrap_or(1),
         Err(e) => {
-            eprintln!("mynux: RuntimeError: 无法创建运行时线程: {}", e);
+            eprintln!("mynux: 无法启动 '{}': {}", tool, e);
             1
         }
     }
 }
 
-fn cmd_check(path: &Path) -> i32 {
+/// `mynux crawl` 子命令：提供单次只读 `fetch` 与直接 `<url>` 多页编排抓取，
+/// 直接调用 `mynux-crawl` 引擎；CLI 层不复制抓取/重试/robots 业务逻辑。
+fn cmd_crawl(args: &[String]) -> i32 {
+    match args.first().map(|s| s.as_str()) {
+        Some("--help") | Some("-h") | Some("help") => {
+            print_crawl_help();
+            0
+        }
+        Some("fetch") => cmd_crawl_fetch(&args[1..]),
+        Some(_) => cmd_crawl_run(args),
+        None => {
+            eprintln!("mynux crawl: 缺少子命令或 URL；可用：fetch <url>、<url> [选项]、help");
+            eprintln!("用法：mynux crawl fetch <url> [--out file] [--respect-robots] [--max-bytes N] [--no-redirect]");
+            eprintln!("      mynux crawl <url> [--max-pages N] [--depth N] [--concurrency N] [--interval MS] [--same-host|--any-host] [--timeout-ms N] [--max-body N] [--selector S]");
+            2
+        }
+    }
+}
+
+fn cmd_crawl_run(args: &[String]) -> i32 {
+    let mut max_pages = 100usize;
+    let mut max_depth = 2usize;
+    let mut concurrency = 4usize;
+    let mut interval_ms = 100u64;
+    let mut same_host_only = true;
+    let mut timeout_ms: Option<u64> = None;
+    let mut max_body: Option<usize> = None;
+    let mut selector: Option<String> = None;
+    let mut url: Option<String> = None;
+
+    let usage_err = |msg: String| -> i32 {
+        eprintln!("mynux crawl: {}", msg);
+        eprintln!("用法：mynux crawl <url> [--max-pages N] [--depth N] [--concurrency N] [--interval MS] [--same-host|--any-host] [--timeout-ms N] [--max-body N] [--selector S]");
+        2
+    };
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let take_val = |i: &mut usize| -> Option<&str> {
+            *i += 1;
+            args.get(*i).map(|s| s.as_str())
+        };
+        match arg {
+            "--help" | "-h" | "help" => {
+                print_crawl_help();
+                return 0;
+            }
+            "--max-pages" => {
+                let Some(v) = take_val(&mut i) else {
+                    return usage_err("--max-pages 需要一个正整数".into());
+                };
+                match v.parse::<usize>() {
+                    Ok(n) if n >= 1 => max_pages = n,
+                    _ => return usage_err(format!("--max-pages 需要正整数（>=1），实际 '{}'", v)),
+                }
+            }
+            "--depth" => {
+                let Some(v) = take_val(&mut i) else {
+                    return usage_err("--depth 需要一个非负整数".into());
+                };
+                match v.parse::<usize>() {
+                    Ok(n) => max_depth = n,
+                    Err(_) => return usage_err(format!("--depth 需要非负整数，实际 '{}'", v)),
+                }
+            }
+            "--concurrency" => {
+                let Some(v) = take_val(&mut i) else {
+                    return usage_err("--concurrency 需要一个正整数".into());
+                };
+                match v.parse::<usize>() {
+                    Ok(n) if n >= 1 => concurrency = n,
+                    _ => return usage_err(format!("--concurrency 需要正整数（>=1），实际 '{}'", v)),
+                }
+            }
+            "--interval" => {
+                let Some(v) = take_val(&mut i) else {
+                    return usage_err("--interval 需要一个非负整数（毫秒）".into());
+                };
+                match v.parse::<u64>() {
+                    Ok(n) => interval_ms = n,
+                    Err(_) => return usage_err(format!("--interval 需要非负整数（毫秒），实际 '{}'", v)),
+                }
+            }
+            "--same-host" => same_host_only = true,
+            "--any-host" => same_host_only = false,
+            "--timeout-ms" => {
+                let Some(v) = take_val(&mut i) else {
+                    return usage_err("--timeout-ms 需要一个正整数（毫秒）".into());
+                };
+                match v.parse::<u64>() {
+                    Ok(n) if n >= 1 => timeout_ms = Some(n),
+                    _ => return usage_err(format!("--timeout-ms 需要正整数（>=1），实际 '{}'", v)),
+                }
+            }
+            "--max-body" => {
+                let Some(v) = take_val(&mut i) else {
+                    return usage_err("--max-body 需要一个非负整数".into());
+                };
+                match v.parse::<usize>() {
+                    Ok(n) => max_body = Some(n),
+                    Err(_) => return usage_err(format!("--max-body 需要非负整数，实际 '{}'", v)),
+                }
+            }
+            "--selector" => {
+                let Some(v) = take_val(&mut i) else {
+                    return usage_err("--selector 需要一个选择器表达式".into());
+                };
+                if let Err(e) = mynux_crawl::Selector::parse(v) {
+                    return usage_err(format!("--selector 选择器非法 '{}': {}", v, e));
+                }
+                selector = Some(v.to_string());
+            }
+            other if other.starts_with('-') => {
+                return usage_err(format!("未知选项 {}", other));
+            }
+            other => {
+                if url.is_none() {
+                    url = Some(other.to_string());
+                } else {
+                    return usage_err(format!("多余参数 '{}'", other));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let Some(seed) = url else {
+        return usage_err("缺少 URL".into());
+    };
+    if let Err(e) = mynux_crawl::Url::parse(&seed) {
+        eprintln!("mynux crawl: {}", e);
+        return 2;
+    }
+
+    let mut client = mynux_crawl::ClientConfig::default();
+    if let Some(ms) = timeout_ms {
+        client.timeout = Duration::from_millis(ms);
+    }
+    if let Some(n) = max_body {
+        client.max_body = n;
+    }
+    client.retry.max_attempts = 1;
+
+    let cfg = mynux_crawl::CrawlConfig {
+        max_concurrency: concurrency,
+        per_host_min_interval: Duration::from_millis(interval_ms),
+        max_depth,
+        same_host_only,
+        max_pages,
+        client,
+    };
+    let client_cfg_for_selector = cfg.client.clone();
+    let crawler = mynux_crawl::Crawler::new(cfg);
+    let (mut records, summary) = crawler.crawl_with_stats(&[seed]);
+    // 稳定输出顺序（完成顺序由 worker 并发决定，按 URL 排序便于脚本处理）。
+    records.sort_by(|a, b| a.url.cmp(&b.url));
+
+    let fetch_client = selector
+        .as_ref()
+        .map(|_| mynux_crawl::Client::new(client_cfg_for_selector));
+    for rec in &records {
+        let status = rec.status.map(|s| s.to_string()).unwrap_or_else(|| "-".into());
+        let detail = rec
+            .title
+            .clone()
+            .or_else(|| rec.error.clone())
+            .unwrap_or_default()
+            .replace('\n', " ")
+            .replace('\t', " ");
+        match (&selector, &fetch_client, &rec.status) {
+            (Some(sel), Some(fc), Some(s)) if *s < 400 => {
+                if let Ok(resp) = fc.get(&rec.url) {
+                    let texts = mynux_crawl::lang::select_text(&resp.decoded_text(), sel)
+                        .unwrap_or_default();
+                    println!("{}\t{}\t{}\t{}", status, rec.url, detail, texts.join(" | "));
+                } else {
+                    println!("{}\t{}\t{}", status, rec.url, detail);
+                }
+            }
+            _ => println!("{}\t{}\t{}", status, rec.url, detail),
+        }
+    }
+    eprintln!(
+        "mynux crawl: pages={} errors={} blocked={}",
+        summary.pages, summary.errors, summary.blocked
+    );
+    if summary.pages == 0 {
+        1
+    } else {
+        0
+    }
+}
+
+fn cmd_crawl_fetch(args: &[String]) -> i32 {
+    let mut out: Option<PathBuf> = None;
+    let mut respect_robots = false;
+    let mut no_redirect = false;
+    let mut max_bytes: Option<usize> = None;
+    let mut url: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].clone();
+        match arg.as_str() {
+            "--help" | "-h" | "help" => {
+                print_crawl_help();
+                return 0;
+            }
+            "--out" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => out = Some(PathBuf::from(v)),
+                    None => {
+                        eprintln!("mynux crawl fetch: --out 需要一个文件路径");
+                        return 2;
+                    }
+                }
+            }
+            "--respect-robots" => respect_robots = true,
+            "--no-redirect" => no_redirect = true,
+            "--max-bytes" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) => max_bytes = Some(n),
+                    None => {
+                        eprintln!("mynux crawl fetch: --max-bytes 需要非负整数，实际 '{}'", args.get(i).unwrap_or(&String::new()));
+                        return 2;
+                    }
+                }
+            }
+            other if other.starts_with('-') => {
+                eprintln!("mynux crawl fetch: 未知选项 {}", other);
+                return 2;
+            }
+            other => {
+                if url.is_none() {
+                    url = Some(other.to_string());
+                } else {
+                    eprintln!("mynux crawl fetch: 多余参数 '{}'", other);
+                    return 2;
+                }
+            }
+        }
+        i += 1;
+    }
+    let url = match url {
+        Some(u) => u,
+        None => {
+            eprintln!("用法：mynux crawl fetch <url> [--out file] [--respect-robots] [--max-bytes N] [--no-redirect]");
+            return 2;
+        }
+    };
+
+    let mut config = mynux_crawl::ClientConfig::default();
+    // 验证口径：10s 超时、0 重试、不保留 Cookie 会话、固定验证 UA。
+    config.timeout = Duration::from_secs(10);
+    config.connect_timeout = Duration::from_secs(10);
+    config.follow_redirects = !no_redirect;
+    config.retry.max_attempts = 1;
+    config.respect_robots = respect_robots;
+    config.accept_cookies = false;
+    config.user_agent = "mynux-0.5-validation/0.1".to_string();
+    if let Some(n) = max_bytes {
+        config.max_body = n;
+    }
+
+    let client = mynux_crawl::Client::new(config);
+    match client.get(&url) {
+        Ok(resp) => {
+            let status = resp.status;
+            let body_len = resp.body.len();
+            match &out {
+                Some(p) => {
+                    if let Err(e) = fs::write(p, &resp.body) {
+                        eprintln!("mynux crawl: 写 '{}': {}", p.display(), e);
+                        return 1;
+                    }
+                }
+                None => {
+                    if status < 400 {
+                        print!("{}", resp.decoded_text());
+                    }
+                }
+            }
+            if status >= 400 {
+                eprintln!(
+                    "mynux crawl: HTTP {} 抓取失败: {}（body {} 字节）",
+                    status, url, body_len
+                );
+                return 1;
+            }
+            eprintln!(
+                "mynux crawl: {} {} bytes={}",
+                resp.status,
+                url,
+                body_len
+            );
+            0
+        }
+        Err(e) => {
+            let code = if e.kind == mynux_crawl::ErrorKind::InvalidUrl {
+                2
+            } else {
+                1
+            };
+            eprintln!("mynux crawl: {}", e);
+            code
+        }
+    }
+}
+
+fn print_crawl_help() {
+    println!("mynux crawl —— 爬虫 CLI（Mynux 0.5.0-dev）");
+    println!();
+    println!("用法一（单页只读 GET）：mynux crawl fetch <url> [选项]");
+    println!("用法二（多页编排抓取）：mynux crawl <url> [选项]");
+    println!();
+    println!("fetch 选项：");
+    println!("  --out <file>          把响应原始字节写入文件（默认解码后文本输出到 stdout）");
+    println!("  --respect-robots      请求前遵守目标 /robots.txt 规则（默认关闭）");
+    println!("  --max-bytes <N>       响应体字节上限（0 不限制；缺省 10 MiB）");
+    println!("  --no-redirect         不跟随 3xx 重定向（默认跟随，最多 5 次）");
+    println!();
+    println!("多页抓取选项（mynux crawl <url>）：");
+    println!("  --max-pages <N>       最多抓取页面数（含种子页，默认 100，>=1）");
+    println!("  --depth <N>           最大链接深度（种子为 0，默认 2）");
+    println!("  --concurrency <N>     并发 worker 数（默认 4，>=1）");
+    println!("  --interval <MS>       同一主机两次请求最小间隔毫秒（默认 100）");
+    println!("  --same-host           仅跟随同 host 链接（默认开启）");
+    println!("  --any-host            允许跟随跨 host 链接");
+    println!("  --timeout-ms <N>      单请求超时毫秒（默认使用引擎 15000ms，>=1）");
+    println!("  --max-body <N>        单页响应体字节上限（0 不限制，默认 10 MiB）");
+    println!("  --selector <S>        合法 CSS 选择器；对成功页（HTTP<400）额外提取命中元素文本");
+    println!();
+    println!("多页输出格式：每行一条记录 `<status>\\t<url>\\t<title 或错误摘要>`，按 url 字典序排序；");
+    println!("  HTTP 状态缺失时 `<status>` 为 `-`；指定 --selector 时第 4 列为命中元素文本（以 ` | ` 分隔）。");
+    println!("  汇总行 `<pages/errors/blocked>` 输出到 stderr；HTTP 4xx/5xx 记录仍计入 pages 且不直接判失败。");
+    println!();
+    println!("fetch 固定验证口径：10s 超时、0 重试、不保存 Cookie、UA `mynux-0.5-validation/0.1`。");
+    println!("退出码：fetch 为 0 成功、2 用法/参数/非法 URL、1 网络/抓取/写入错误（含 HTTP 4xx/5xx）；");
+    println!("  多页抓取为 0 至少抓取到一页（含非 2xx）、2 用法/参数/非法 URL/非法选择器、1 零页产出。");
+}
+
+fn run_on_large_stack<F>(f: F) -> i32
+where
+    F: FnOnce() -> i32 + Send + 'static,
+{
+    match run_on_large_stack_ret(move || Ok::<i32, ()>(f())) {
+        Ok(Ok(code)) => code,
+        Ok(Err(())) => {
+            eprintln!("mynux: RuntimeError: 运行时线程异常终止");
+            1
+        }
+        Err(_) => {
+            eprintln!("mynux: RuntimeError: 无法创建运行时线程");
+            1
+        }
+    }
+}
+
+/// Spawn the closure on a 64 MB stack thread and return its value. The native
+/// compile path (parser -> VM bytecode -> Cranelift codegen) can walk a deep
+/// left-deep expression; running it on the process default stack would overflow
+/// before any controlled diagnostic is produced.
+fn run_on_large_stack_ret<F, T>(f: F) -> Result<T, ()>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    const STACK_SIZE: usize = 64 * 1024 * 1024;
+    std::thread::Builder::new()
+        .name("mynux-runtime".to_string())
+        .stack_size(STACK_SIZE)
+        .spawn(f)
+        .map_err(|_| ())?
+        .join()
+        .map_err(|_| ())
+}
+
+fn cmd_check(path: &Path, strict_borrow: bool) -> i32 {
+    let t_read = Instant::now();
     let src = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -175,15 +706,31 @@ fn cmd_check(path: &Path) -> i32 {
             return 2;
         }
     };
+    prof_log("read", t_read);
+    let t_parse = Instant::now();
     let program = match parse_program(&src) {
         Ok(p) => p,
         Err(errs) => {
             print_parse_errors(path, &src, &errs);
+            prof_log("parse", t_parse);
             return 2;
         }
     };
+    prof_log("parse", t_parse);
+    let t_resolve = Instant::now();
     let index = PathIndex::from_env();
     let mut bad = false;
+    for diag in mynux_parser::static_check_program(&program) {
+        eprintln!(
+            "mynux: {}:{}:{}: {}: {}",
+            path.display(),
+            diag.span.line,
+            diag.span.col,
+            diag.kind,
+            diag.message
+        );
+        bad = true;
+    }
     for stmt in &program.items {
         match stmt {
             Stmt::Function(f) => {
@@ -213,6 +760,20 @@ fn cmd_check(path: &Path) -> i32 {
             _ => {}
         }
     }
+    if strict_borrow {
+        for diag in mynux_resolver::borrow_check(&program) {
+            eprintln!(
+                "mynux: {}:{}:{}: {}: {}",
+                path.display(),
+                diag.span.line,
+                diag.span.col,
+                diag.kind,
+                diag.message
+            );
+            bad = true;
+        }
+    }
+    prof_log("resolver", t_resolve);
     if bad {
         2
     } else {
@@ -227,7 +788,7 @@ fn cmd_repl() -> i32 {
     let env_root = new_env(None);
     let stdin = io::stdin();
     let mut buffer = String::new();
-    println!("Mynux 0.4 REPL —— 输入 :quit 或 Ctrl-D 退出；exit N 退出程序");
+    println!("Mynux 0.5 REPL —— 输入 :quit 或 Ctrl-D 退出；exit N 退出程序");
     loop {
         let prompt = if buffer.is_empty() {
             "mynux> "
@@ -462,6 +1023,10 @@ const STD_MODULES: &[&str] = &[
     "math",
     "time",
     "random",
+    "regex",
+    "csv",
+    "net",
+    "crawl",
 ];
 
 fn cmd_help(name: Option<&str>) -> i32 {
@@ -487,11 +1052,13 @@ fn cmd_help(name: Option<&str>) -> i32 {
         println!("{}", text);
         return 0;
     }
-    if STD_MODULES.contains(&name) {
+    let mod_short = name.strip_prefix("std.").unwrap_or(name);
+    if STD_MODULES.contains(&mod_short) {
         eprintln!(
-            "mynux: '{}' 是标准库模块（可用：{}）；标准库模块请查附录 C，本命令仅提供内建命令/关键字帮助",
+            "mynux: '{}' 是标准库模块（可用模块：std.{} 等，短名 {}）；标准库 API 请查《用户与AI使用指南》第 13 章与第 17 章",
             name,
-            STD_MODULES.join("、")
+            mod_short,
+            mod_short
         );
         return 1;
     }
@@ -530,15 +1097,20 @@ fn cmd_help(name: Option<&str>) -> i32 {
 /// 内置 CLI 子命令帮助；与 `print_usage` 中的命令表保持一致。
 fn cli_command_help(name: &str) -> Option<&'static str> {
     match name {
-        "run" => Some("mynux run <file.mynux>\n  执行源文件（自动调用入口 main）；程序 exit N 透传为退出码。"),
-        "check" => Some("mynux check <file.mynux>\n  只做词法/语法/名字检查，不执行；检查通过退出码 0。"),
+        "run" => Some("mynux run [--max-steps N] <file.mynux>\n  执行源文件（自动调用入口 main）；程序 exit N 透传为退出码。\n  --max-steps N：设置单次执行步数上限，默认 250 万；N 必须为正整数，缺失或非法时退出码 2。"),
+        "check" => Some("mynux check [--strict-borrow] <file.mynux>\n  只做词法/语法/名字检查，不执行；检查通过退出码 0。\n  --strict-borrow：额外调用借用/所有权静态检查（常量重赋值、借用逃逸、闭包捕获后重赋值），\n  命中诊断退出码 2 并带 span；不带旗标时借用检查保持关闭，行为不变。"),
         "repl" => Some("mynux repl\n  交互式会话：共享变量、cwd 与环境变量；:quit 或 Ctrl-D 退出。"),
         "commands" => Some("mynux commands [file.mynux]\n  列出关键字、内建、用户符号以及 PATH 上的外部命令。"),
         "which" => Some("mynux which [--file f] <name>\n  显示名字解析结果：关键字 / 内建 / 用户函数 / 外部命令。"),
         "help" => Some("mynux help [name]\n  查看内建命令、关键字或本 CLI 子命令帮助；标准库模块请查附录 C。"),
         "test" => Some("mynux test [tests_dir]\n  运行 golden、vm、native 与 Linux 回归对照固定集成测试。\n  全部通过退出码 0；存在失败，或一项测试都未执行时退出码非零。"),
         "vm" => Some("mynux vm [--max-steps N] <file.mynux>\n  用字节码 VM 执行纯语言子集。\n  --max-steps N：设置单次执行步数上限，默认 1000 万；N 必须为正整数，缺失或非法时退出码 2。"),
-        "native" => Some("mynux native [--explain] <file.mynux>\n  字节码经 Cranelift JIT 执行可证明纯计算子集；子集外程序回退 run。\n  --explain：在 stderr 说明命中 JIT 或回退原因；默认不输出额外解释，stdout/退出码与 run 对照不变。"),
+        "native" => Some("mynux native [--explain] [--max-steps N] <file.mynux>\n  字节码经 Cranelift JIT 执行可证明纯计算子集；子集外程序回退 run。\n  --explain：在 stderr 说明命中 JIT 或回退原因；默认不输出额外解释，stdout/退出码与 run 对照不变。\n  --max-steps N：步数上限（经 native 线程局部预算覆盖；N 为正整数，非法退出码 2）。"),
+        "aot" => Some("mynux aot <src.mynux> -o <out> [--max-steps N] [--explain]\n  调用真实 AOT 制品管线编译为独立可执行制品（Windows PE32+ / Linux 静态 ELF64），不嵌入解释器。\n  -o <out>：产物路径（必需）；--max-steps N：烘焙进制品的步数上限（N 为正整数，非法退出码 2）；--explain：stderr 输出编译摘要。\n  构建期拒绝（子集外功能 / 解析 / 编译失败）退出 1；产物运行时的类型守卫与故障退出码契约同 mynux native。"),
+        "lsp" => Some("mynux lsp\n  启动 LSP 语言服务（JSON-RPC over stdio，Content-Length 分帧），透明代理同目录 mynux-lsp。\n  stdin/stdout/stderr 与子进程退出码原样透传；本命令不向 stdout 打印额外内容。"),
+        "debug" => Some("mynux debug\n  DAP 风格调试会话，透明代理同目录 mynux-dbg；stdin/stdout/stderr 与子进程退出码原样透传。\n  程序路径、断点等经 DAP launch/setBreakpoints 请求传入；工具后端能力与子集限制见\n  docs/next/调试器与LSP契约.md。"),
+        "prof" => Some("mynux prof <file.mynux> [--json <out.json>]\n  运行 profiler：事件聚合后向 stdout 输出文本报告；--json 另写 JSON 报告。\n  透明代理同目录 mynux-prof；后端能力与事件口径见调试器与 LSP 契约文档。"),
+        "crawl" => Some("mynux crawl fetch <url> [--out file] [--respect-robots] [--max-bytes N] [--no-redirect]\nmynux crawl <url> [--max-pages N] [--depth N] [--concurrency N] [--interval MS] [--same-host|--any-host] [--timeout-ms N] [--max-body N] [--selector S]\n  fetch 为单次只读 GET（固定 10s 超时、0 重试）；直接 <url> 执行多页编排抓取，每行输出 `<status>\\t<url>\\t<title>`（详见 mynux crawl --help）。"),
         _ => None,
     }
 }
@@ -626,6 +1198,7 @@ fn cmd_vm(args: &[String]) -> i32 {
         }
     };
     let path = Path::new(file);
+    let t_read = Instant::now();
     let src = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -633,46 +1206,61 @@ fn cmd_vm(args: &[String]) -> i32 {
             return 2;
         }
     };
+    prof_log("read", t_read);
+    let t_parse = Instant::now();
     let program = match parse_program(&src) {
         Ok(p) => p,
         Err(errs) => {
             print_parse_errors(path, &src, &errs);
+            prof_log("parse", t_parse);
             return 2;
         }
     };
+    prof_log("parse", t_parse);
     let limit = max_steps.unwrap_or(mynux_vm::DEFAULT_MAX_STEPS);
     run_on_large_stack(
-        move || match mynux_vm::run_program_detailed_with_limit(&program, limit) {
-            Ok(out) => {
-                if !out.output.is_empty() {
-                    print!("{}", out.output);
+        move || {
+            let t_compile = Instant::now();
+            let out = match mynux_vm::run_program_detailed_with_limit(&program, limit) {
+                Ok(out) => out,
+                Err(e) => {
+                    let code = e.cli_code();
+                    eprintln!("mynux vm: {}", e);
+                    prof_log("vm-compile", t_compile);
+                    return code;
                 }
-                match out.value {
-                    mynux_vm::Value::Int(i) => (i & 0xff) as i32,
-                    mynux_vm::Value::Null => 0,
-                    other => {
-                        let err = mynux_vm::VmError::type_error(format!(
-                            "main 必须返回 Int 或 Null，实际返回 {}",
-                            other.type_name()
-                        ));
-                        eprintln!("mynux: {}", err);
-                        err.cli_code()
-                    }
-                }
+            };
+            prof_log("vm-compile", t_compile);
+            if !out.output.is_empty() {
+                print!("{}", out.output);
             }
-            Err(e) => {
-                let code = e.cli_code();
-                eprintln!("mynux vm: {}", e);
-                code
+            match out.value {
+                mynux_vm::Value::Int(i) => (i & 0xff) as i32,
+                mynux_vm::Value::Null => 0,
+                other => {
+                    let err = mynux_vm::VmError::type_error(format!(
+                        "main 必须返回 Int 或 Null，实际返回 {}",
+                        other.type_name()
+                    ));
+                    eprintln!("mynux: {}", err);
+                    err.cli_code()
+                }
             }
         },
     )
 }
 
 fn cmd_native(args: &[String]) -> i32 {
+    let (max_steps, rest) = match parse_max_steps(args) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("mynux native: {}", e);
+            return 2;
+        }
+    };
     let mut explain = false;
     let mut file: Option<&str> = None;
-    for arg in args {
+    for arg in &rest {
         if arg == "--explain" {
             explain = true;
         } else if file.is_none() {
@@ -690,6 +1278,7 @@ fn cmd_native(args: &[String]) -> i32 {
         }
     };
     let path = absolute(Path::new(file));
+    let t_read = Instant::now();
     let src = match fs::read_to_string(&path) {
         Ok(s) => s,
         Err(e) => {
@@ -697,44 +1286,79 @@ fn cmd_native(args: &[String]) -> i32 {
             return 2;
         }
     };
+    prof_log("read", t_read);
+    let t_parse = Instant::now();
     // 正式链路仍是 source → AST → VmProgram/Op → Cranelift。只有编译前
     // 明确不属于原生子集（Unsupported）的程序才回退完整 tree 后端，原
     // token/argv 不变；Parse/Compile/Runtime 错误不吞，直接按原错误退出。
-    let program = match mynux_native::compile_once(&src) {
-        Ok(p) => {
-            if explain {
-                eprintln!("mynux native: 已命中 JIT（native 后端）");
+    // 编译与执行都在大栈线程内完成，避免深链/深递归在进程默认栈上溢出。
+    enum NativeRun {
+        Ran(Result<mynux_native::NativeOutcome, mynux_native::NativeError>),
+        Fallback(String),
+        Fatal(mynux_native::NativeError),
+    }
+    prof_log("parse", t_parse);
+    let outcome = run_on_large_stack_ret(move || {
+        // native 线程局部步数预算覆盖；当前公开 setter 标注 test-only，
+        // 生产化预算接口需求见 wave3 交接（F3/B3）。
+        mynux_native::set_test_step_budget(max_steps.map(|n| n as usize));
+        let t_lower = Instant::now();
+        let compiled = mynux_native::compile_once(&src);
+        prof_log("native-lowering", t_lower);
+        match compiled {
+            Ok(p) => {
+                let t_exec = Instant::now();
+                let ran = NativeRun::Ran(p.execute());
+                prof_log("exec", t_exec);
+                ran
             }
-            p
+            Err(e) if e.is_unsupported() => NativeRun::Fallback(e.message),
+            Err(e) => NativeRun::Fatal(e),
         }
-        Err(e) if e.is_unsupported() => {
+    });
+
+    match outcome {
+        Ok(NativeRun::Fallback(reason)) => {
             if explain {
-                eprintln!("mynux native: 已回退 run（原因：{}）", e.message);
+                eprintln!("mynux native: 已回退 run（原因：{reason}）");
             }
-            return cmd_run(&path);
+            cmd_run(&path, max_steps)
         }
-        Err(e) => {
+        Ok(NativeRun::Fatal(e)) => {
             eprintln!("mynux native: {e}");
-            return 2;
+            2
         }
-    };
-    run_on_large_stack(move || match program.execute() {
-        Ok(out) => {
-            if !out.stdout.is_empty() {
-                print!("{}", out.stdout);
-            }
+        Ok(NativeRun::Ran(Ok(out))) => {
             if let Some(error) = out.error {
-                eprintln!("mynux native: {error}");
-                1
+                // 运行时守卫故障与 run/vm 后端一致：丢弃故障前已产生的部分
+                // 输出，只上报错误。CLI 级 main 返回类型检查是在 main 主体
+                // 跑完后挂载的，对齐 tree/VM CLI 保留已捕获 stdout。
+                if out.cli_type_error {
+                    if !out.stdout.is_empty() {
+                        print!("{}", out.stdout);
+                    }
+                    eprintln!("mynux native: {error}");
+                    2
+                } else {
+                    eprintln!("mynux native: {error}");
+                    if out.is_type_error { 2 } else { 1 }
+                }
             } else {
+                if !out.stdout.is_empty() {
+                    print!("{}", out.stdout);
+                }
                 (out.exit_code as i64 & 0xff) as i32
             }
         }
-        Err(e) => {
+        Ok(NativeRun::Ran(Err(e))) => {
             eprintln!("mynux native: {e}");
             1
         }
-    })
+        Err(_) => {
+            eprintln!("mynux native: RuntimeError: 运行时线程异常终止");
+            1
+        }
+    }
 }
 
 fn cmd_test(args: &[String]) -> i32 {
@@ -797,4 +1421,318 @@ fn absolute(p: &Path) -> PathBuf {
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(p)
     }
+}
+
+// ============================ pkg 包管理子命令 ============================
+
+/// pkg 子命令共享选项。
+struct PkgOpts {
+    registry: Option<String>,
+    project: Option<PathBuf>,
+    locked: bool,
+    offline: bool,
+}
+
+fn cmd_pkg(args: &[String]) -> i32 {
+    if args.is_empty() {
+        eprintln!("mynux pkg: 缺少子命令；可用：add、install、verify、list、remove、prune、help");
+        eprintln!("用法：mynux pkg <subcommand> [--registry SPEC] [--project DIR] [--locked] [--offline]");
+        return 2;
+    }
+    match args[0].as_str() {
+        "--help" | "-h" | "help" => {
+            print_pkg_help();
+            0
+        }
+        "add" => pkg_add(&args[1..]),
+        "install" => pkg_install(&args[1..]),
+        "verify" => pkg_verify(&args[1..]),
+        "list" => pkg_list(&args[1..]),
+        "remove" | "rm" => pkg_remove(&args[1..]),
+        "prune" => pkg_prune(&args[1..]),
+        other => {
+            eprintln!("mynux pkg: 未知子命令 '{}'", other);
+            eprintln!("可用：add、install、verify、list、remove、prune、help");
+            2
+        }
+    }
+}
+
+/// 解析 pkg 共享选项；返回 (选项, 位置参数)。用法错误以 `Err` 描述。
+fn parse_pkg_opts(args: &[String]) -> Result<(PkgOpts, Vec<String>), String> {
+    let mut opts = PkgOpts {
+        registry: None,
+        project: None,
+        locked: false,
+        offline: false,
+    };
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].clone();
+        match a.as_str() {
+            "--registry" | "-r" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| format!("选项 {} 需要一个注册表地址", a))?;
+                opts.registry = Some(v.clone());
+            }
+            "--project" | "-C" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| format!("选项 {} 需要一个项目目录", a))?;
+                opts.project = Some(PathBuf::from(v));
+            }
+            "--locked" => opts.locked = true,
+            "--offline" => opts.offline = true,
+            other if other.starts_with('-') => {
+                return Err(format!("未知选项 {}", other));
+            }
+            other => positional.push(other.to_string()),
+        }
+        i += 1;
+    }
+    Ok((opts, positional))
+}
+
+/// 按共享选项构造引擎；注册表缺省取 `MYNUX_REGISTRY` 环境变量，再缺省项目内 `.mynux/registry`。
+fn pkg_engine(opts: &PkgOpts) -> Result<mynux_package::Engine, mynux_package::PackageError> {
+    let project = match &opts.project {
+        Some(p) => p.clone(),
+        None => env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    };
+    let registry = opts
+        .registry
+        .clone()
+        .or_else(|| env::var("MYNUX_REGISTRY").ok())
+        .unwrap_or_else(|| {
+            project
+                .join(".mynux")
+                .join("registry")
+                .to_string_lossy()
+                .into_owned()
+        });
+    let mut engine = mynux_package::Engine::from_spec(&registry, &project)?;
+    engine.set_offline(opts.offline);
+    Ok(engine)
+}
+
+/// 包管理错误归一化：非 0 退出码（与既有 CLI 口径：运行/外部错误退出 1）。
+fn pkg_report(err: mynux_package::PackageError) -> i32 {
+    eprintln!("mynux pkg: {}", err);
+    1
+}
+
+fn pkg_add(args: &[String]) -> i32 {
+    let (opts, positional) = match parse_pkg_opts(args) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("mynux pkg add: {}", e);
+            return 2;
+        }
+    };
+    let name = match positional.first() {
+        Some(n) => n.clone(),
+        None => {
+            eprintln!("mynux pkg add: 缺少包名；用法：mynux pkg add <name> [requirement]");
+            return 2;
+        }
+    };
+    let requirement = positional.get(1).cloned().unwrap_or_else(|| "*".to_string());
+
+    let engine = match pkg_engine(&opts) {
+        Ok(e) => e,
+        Err(e) => return pkg_report(e),
+    };
+    match engine.add(&name, &requirement) {
+        Ok(report) => {
+            for (n, v) in &report.packages {
+                println!("  {} {}", n, v);
+            }
+            println!("已安装 {} 个包（vendor: {}）", report.packages.len(), report.vendor_dir.display());
+            0
+        }
+        Err(e) => pkg_report(e),
+    }
+}
+
+fn pkg_install(args: &[String]) -> i32 {
+    let (opts, positional) = match parse_pkg_opts(args) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("mynux pkg install: {}", e);
+            return 2;
+        }
+    };
+    if !positional.is_empty() {
+        eprintln!("mynux pkg install: 不接受位置参数；依赖清单见 manifest");
+        return 2;
+    }
+    let engine = match pkg_engine(&opts) {
+        Ok(e) => e,
+        Err(e) => return pkg_report(e),
+    };
+    let result = if opts.locked {
+        engine.install_locked()
+    } else {
+        engine.install()
+    };
+    match result {
+        Ok(report) => {
+            for (n, v) in &report.packages {
+                println!("  {} {}", n, v);
+            }
+            println!("已安装 {} 个包（vendor: {}）", report.packages.len(), report.vendor_dir.display());
+            0
+        }
+        Err(e) => pkg_report(e),
+    }
+}
+
+fn pkg_verify(args: &[String]) -> i32 {
+    let (opts, positional) = match parse_pkg_opts(args) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("mynux pkg verify: {}", e);
+            return 2;
+        }
+    };
+    if !positional.is_empty() {
+        eprintln!("mynux pkg verify: 不接受位置参数");
+        return 2;
+    }
+    let engine = match pkg_engine(&opts) {
+        Ok(e) => e,
+        Err(e) => return pkg_report(e),
+    };
+    match engine.verify() {
+        Ok(report) => {
+            println!("校验通过：{} 个包，{} 个文件", report.packages, report.files);
+            0
+        }
+        Err(e) => pkg_report(e),
+    }
+}
+
+fn pkg_list(args: &[String]) -> i32 {
+    let (opts, positional) = match parse_pkg_opts(args) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("mynux pkg list: {}", e);
+            return 2;
+        }
+    };
+    if !positional.is_empty() {
+        eprintln!("mynux pkg list: 不接受位置参数");
+        return 2;
+    }
+    let engine = match pkg_engine(&opts) {
+        Ok(e) => e,
+        Err(e) => return pkg_report(e),
+    };
+    match engine.list_packages() {
+        Ok(packages) => {
+            if packages.is_empty() {
+                println!("（锁文件中暂无已锁定包）");
+            }
+            for p in &packages {
+                let source = if p.source.is_empty() {
+                    "-".to_string()
+                } else {
+                    p.source.clone()
+                };
+                println!("  {} {}  [{}]  archive={}", p.name, p.version, source, p.archive);
+            }
+            0
+        }
+        Err(e) => pkg_report(e),
+    }
+}
+
+fn pkg_remove(args: &[String]) -> i32 {
+    let (opts, positional) = match parse_pkg_opts(args) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("mynux pkg remove: {}", e);
+            return 2;
+        }
+    };
+    let name = match positional.first() {
+        Some(n) => n.clone(),
+        None => {
+            eprintln!("mynux pkg remove: 缺少包名；用法：mynux pkg remove <name>");
+            return 2;
+        }
+    };
+    let engine = match pkg_engine(&opts) {
+        Ok(e) => e,
+        Err(e) => return pkg_report(e),
+    };
+    match engine.remove(&name) {
+        Ok(()) => {
+            println!("已移除依赖 `{}`（vendor 残留与锁条目已清理）", name);
+            0
+        }
+        Err(e) => pkg_report(e),
+    }
+}
+
+fn pkg_prune(args: &[String]) -> i32 {
+    let (opts, positional) = match parse_pkg_opts(args) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("mynux pkg prune: {}", e);
+            return 2;
+        }
+    };
+    if !positional.is_empty() {
+        eprintln!("mynux pkg prune: 不接受位置参数");
+        return 2;
+    }
+    let engine = match pkg_engine(&opts) {
+        Ok(e) => e,
+        Err(e) => return pkg_report(e),
+    };
+    match engine.prune() {
+        Ok(report) => {
+            println!(
+                "修剪完成：移除 {} 个 manifest 外包目录，清理 {} 个孤儿 vendor 目录",
+                report.removed.len(),
+                report.orphan_dirs.len()
+            );
+            0
+        }
+        Err(e) => pkg_report(e),
+    }
+}
+
+fn print_pkg_help() {
+    println!("mynux pkg —— 包管理子命令（Mynux 0.5.0-dev）");
+    println!();
+    println!("用法：mynux pkg <subcommand> [选项]");
+    println!();
+    println!("子命令：");
+    println!("  mynux pkg add <name> [requirement] [--registry SPEC] [--project DIR]");
+    println!("      向 manifest 追加依赖并解析安装；requirement 如 ^1.2.0，缺省 *");
+    println!("  mynux pkg install [--locked] [--offline] [--registry SPEC] [--project DIR]");
+    println!("      按 manifest 解析安装；--locked 严格按锁文件安装、不重新解析；");
+    println!("      --offline 仅用缓存/本地来源，远端缓存未命中即报错");
+    println!("  mynux pkg verify [--registry SPEC] [--project DIR]");
+    println!("      依据锁文件复核归档/文件哈希，检出篡改与孤儿文件/目录");
+    println!("  mynux pkg list [--project DIR]");
+    println!("      列出锁文件中已锁定的包及来源");
+    println!("  mynux pkg remove <name> [--project DIR]");
+    println!("      移除依赖、清理 vendor 残留与锁条目");
+    println!("  mynux pkg prune [--project DIR]");
+    println!("      清理 manifest 已不再依赖的 vendor 目录与孤儿目录");
+    println!();
+    println!("通用选项：");
+    println!("  --registry SPEC   注册表：本地目录 / file:// 或 http:// 只读索引");
+    println!("  --project DIR     项目目录（默认当前目录）");
+    println!("  --locked          安装严格锁定版本，不更新锁");
+    println!("  --offline         离线模式，不从远端注册表下载");
+    println!();
+    println!("退出码：0 成功；2 用法/参数错误；1 包管理/校验/网络错误。");
 }

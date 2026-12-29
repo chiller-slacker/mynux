@@ -1,0 +1,7 @@
+# Wave-3 async/await 负例：嵌套非 async 函数不继承外层 async 上下文（rc=2）。
+# outer 是 async，但 inner 是普通 function；inner 内的 await 仍属上下文错误。
+async function outer {
+    function inner {
+        return await g()
+    }
+}

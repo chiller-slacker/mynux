@@ -1,0 +1,9 @@
+# ISS-P0-05 仲裁契约（0.5 前端）：
+# - glued 孤立 `NAME=value`（`x=1`）：保持 POSIX shell 变量赋值语义，
+#   解析为 env-only 阶段，run/native rc=0、无 stdout；不产生 Mynux Text 绑定。
+# - spaced `x = 1`：命令 `x` + argv `=` `1`，run/native rc=127 命令未找到，
+#   不被解释成语言赋值、不静默绑 Mynux 变量。
+# - check：两种形式均为合法命令语句，rc=0。
+# - VM：沿用既有“外部命令不支持”边界 rc=2，不在 VM 入口前报“裸赋值不合法”。
+x=1
+x = 1

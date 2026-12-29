@@ -1,0 +1,7 @@
+Shape.Rect(3, 4, "red")
+Shape.Circle(9)
+rect: 3 x 4 : red
+circle: 9
+store:rect: 3 4 red
+store:circle: 9
+eq: true false true

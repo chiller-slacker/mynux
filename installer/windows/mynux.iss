@@ -1,4 +1,4 @@
-; Mynux Windows 图形安装向导（Inno Setup 6 模板）
+﻿; Mynux Windows 图形安装向导（Inno Setup 6 模板）
 ;
 ; 本脚本由 installer/windows/build_installer.ps1 调用编译。源材料来自打包脚本生成的
 ; Windows 发布压缩包（.zip），构建脚本先把压缩包解到 ReleaseStage，再由本脚本收集，
@@ -14,7 +14,7 @@
 ;   - 启动入口 mynux.cmd 自身已带 bin\posix 到 PATH（见安装后的 mynux.cmd）。
 
 #ifndef AppVersion
-  #define AppVersion "0.4.0"
+  #define AppVersion "0.5.0"
 #endif
 #ifndef ReleaseStage
   #define ReleaseStage ".work\continuation-installer\win-stage"
@@ -97,7 +97,7 @@ begin
   Result := IsAdminInstallMode();
 end;
 
-function PathRoot: HKEY;
+function PathRoot: Integer;
 begin
   if IsMachineScope then
     Result := HKEY_LOCAL_MACHINE
@@ -248,7 +248,7 @@ begin
   end;
 end;
 
-function UninstallOldScope(rootKey: HKEY; newVersion: string): string;
+function UninstallOldScope(rootKey: Integer; newVersion: string): string;
 var
   keyName, oldVersion, installLocation, uninstallCommand, uninstaller: string;
   resultCode, quoteEnd, waitCount: Integer;

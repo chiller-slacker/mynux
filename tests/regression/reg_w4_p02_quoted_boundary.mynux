@@ -1,0 +1,4 @@
+# P-02 边界：配对的引号、花括号与括号在字面量内平衡，解析与输出保持一致。
+printf '%s\n' "a {b} [c] (d) e"
+printf '%s\n' 'single {b} [c] (d)'
+printf '%s\n' "braces and brackets {x} [y] (z)"

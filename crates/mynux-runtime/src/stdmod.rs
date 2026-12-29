@@ -7,12 +7,16 @@ use std::rc::Rc;
 use mynux_ast::CaptureMode;
 use mynux_parser::parse_program;
 use mynux_std::json::{self, JsonValue};
+use mynux_std::net::NetHandle;
 
 use crate::commands::CmdArg;
 use crate::error::RuntimeError;
 use crate::eval::{arg_as_bool, arg_as_int, arg_as_text, arg_as_text_strict, require_argc, Flow};
 use crate::value::*;
 use crate::Runtime;
+
+#[path = "stdmod_crawl.rs"]
+mod stdmod_crawl;
 
 pub const STD_MODULES: &[&str] = &[
     "fs",
@@ -23,6 +27,10 @@ pub const STD_MODULES: &[&str] = &[
     "math",
     "time",
     "random",
+    "regex",
+    "csv",
+    "net",
+    "crawl",
 ];
 
 pub fn is_std_module(name: &str) -> bool {
@@ -64,6 +72,26 @@ pub fn std_module_exports(name: &str) -> Option<HashMap<String, Value>> {
         "math" => &["abs", "max", "min", "sqrt", "floor"],
         "time" => &["now_ms", "sleep_ms"],
         "random" => &["seed", "rand_int"],
+        "regex" => &[
+            "is_match",
+            "find",
+            "find_all",
+            "captures",
+            "replace",
+            "split",
+        ],
+        "csv" => &["parse", "stringify"],
+        "net" => &[
+            "listen",
+            "local_addr",
+            "local_port",
+            "connect",
+            "accept",
+            "send",
+            "recv",
+            "close",
+        ],
+        "crawl" => stdmod_crawl::CRAWL_EXPORTS,
         _ => return None,
     };
     let mut map = HashMap::new();
@@ -75,6 +103,45 @@ pub fn std_module_exports(name: &str) -> Option<HashMap<String, Value>> {
 
 pub fn std_module_value(name: &str) -> Option<Value> {
     std_module_exports(name).map(|exports| Value::module(format!("std.{}", name), exports))
+}
+
+/// 读取可选 `vendor/modules.json` 清单：
+///
+/// ```json
+/// { "mypkg": "lib/mypkg.mynux", "other": { "entry": "src/other.mynux", "version": "1.0.0" } }
+/// ```
+///
+/// 返回 `导入名 -> 入口相对路径` 映射；文件缺失 / 非法时返回空表，不阻断模块解析。
+fn read_vendor_manifest(vendor_root: &PathBuf) -> HashMap<String, String> {
+    let mut out: HashMap<String, String> = HashMap::new();
+    let path = vendor_root.join("modules.json");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => return out,
+    };
+    let root = match mynux_std::json::parse(&text) {
+        Ok(v) => v,
+        Err(_) => return out,
+    };
+    let JsonValue::Object(entries) = root else {
+        return out;
+    };
+    for (name, value) in entries {
+        match value {
+            JsonValue::String(entry) => {
+                out.insert(name, entry);
+            }
+            JsonValue::Object(fields) => {
+                if let Some(JsonValue::String(entry)) =
+                    fields.iter().find(|(k, _)| k == "entry").map(|(_, v)| v)
+                {
+                    out.insert(name, entry.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 impl Runtime {
@@ -110,24 +177,7 @@ impl Runtime {
         if segs.is_empty() || segs.iter().any(|s| s.is_empty()) {
             return Err(RuntimeError::new(format!("无效模块名 '{}'", full_name)));
         }
-        let mut base: PathBuf = self.project_root.clone();
-        for s in &segs {
-            base.push(s);
-        }
-        let file_a = base.with_extension("mynux");
-        let file_b = base.join("mod.mynux");
-        let path = if file_a.is_file() {
-            file_a
-        } else if file_b.is_file() {
-            file_b
-        } else {
-            return Err(RuntimeError::new(format!(
-                "找不到模块 '{}'：期望 {} 或 {}",
-                full_name,
-                file_a.display(),
-                file_b.display()
-            )));
-        };
+        let path = self.resolve_module_file(&segs, full_name)?;
         let src = std::fs::read_to_string(&path).map_err(|e| {
             RuntimeError::new(format!("读取模块文件 {} 失败: {}", path.display(), e))
         })?;
@@ -183,6 +233,138 @@ impl Runtime {
         crate::gc::register_value(&mv_val);
         self.modules.insert(full_name.to_string(), mv.clone());
         Ok(mv_val)
+    }
+
+    /// 解析模块文件：项目源码树 → 主文件所在目录 → vendor 包布局。
+    /// 返回首个存在的模块文件；全部未命中时错误消息列出已搜索路径。
+    fn resolve_module_file(
+        &self,
+        segs: &[&str],
+        full_name: &str,
+    ) -> Result<PathBuf, RuntimeError> {
+        let mut searched: Vec<PathBuf> = Vec::new();
+
+        // 1. 项目源码树（既有行为，不得回退）。
+        let mut base = self.project_root.clone();
+        for s in segs {
+            base.push(s);
+        }
+        let file_a = base.with_extension("mynux");
+        let file_b = base.join("mod.mynux");
+        if file_a.is_file() {
+            return Ok(file_a);
+        }
+        searched.push(file_a.clone());
+        if file_b.is_file() {
+            return Ok(file_b);
+        }
+        searched.push(file_b.clone());
+
+        // 2. 主文件所在目录：CLI 把当前程序目录加入搜索根。
+        if let Some(parent) = self.main_path.parent() {
+            let mut p = parent.to_path_buf();
+            for s in segs {
+                p.push(s);
+            }
+            let a = p.with_extension("mynux");
+            let b = p.join("mod.mynux");
+            if a.is_file() {
+                return Ok(a);
+            }
+            searched.push(a.clone());
+            if b.is_file() {
+                return Ok(b);
+            }
+            searched.push(b.clone());
+        }
+
+        // 3. vendor 安装包布局。
+        if let Some(v) = self.resolve_vendor_module(segs, &mut searched) {
+            return Ok(v);
+        }
+
+        Err(RuntimeError::new(format!(
+            "找不到模块 '{}'：已搜索：{}",
+            full_name,
+            searched
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join("；")
+        )))
+    }
+
+    /// 在 `vendor/<pkg>/<version>/...` 与 `vendor/<pkg>/...` 布局下查找包入口；
+    /// 可选 `vendor/modules.json` 清单给出导入名 → 入口相对路径的显式映射。
+    fn resolve_vendor_module(
+        &self,
+        segs: &[&str],
+        searched: &mut Vec<PathBuf>,
+    ) -> Option<PathBuf> {
+        let vendor_root = self.project_root.join("vendor");
+        if !vendor_root.is_dir() {
+            return None;
+        }
+        let pkg = segs[0];
+        let sub = &segs[1..];
+
+        let manifest = read_vendor_manifest(&vendor_root);
+        let pkg_root = vendor_root.join(pkg);
+        if !pkg_root.is_dir() {
+            return None;
+        }
+
+        // 候选包目录：版本层目录（目录名排序稳定）优先，其次包根直接布局。
+        let mut version_dirs: Vec<PathBuf> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&pkg_root) {
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            dirs.sort();
+            version_dirs.append(&mut dirs);
+        }
+        version_dirs.push(pkg_root.clone());
+
+        for dir in &version_dirs {
+            if let Some(entry) = manifest.get(pkg) {
+                let cand = dir.join(entry.as_str());
+                if cand.is_file() {
+                    return Some(cand);
+                }
+                searched.push(cand);
+            }
+            let rels: Vec<PathBuf> = match sub {
+                [] => vec![
+                    dir.join("lib").join(format!("{}.mynux", pkg)),
+                    dir.join("lib").join("mod.mynux"),
+                    dir.join("src").join(format!("{}.mynux", pkg)),
+                    dir.join("src").join("mod.mynux"),
+                    dir.join(format!("{}.mynux", pkg)),
+                ],
+                [sub_rest @ ..] => {
+                    let mut stem = PathBuf::new();
+                    for s in sub_rest {
+                        stem.push(s);
+                    }
+                    vec![
+                        dir.join("lib").join(&stem).with_extension("mynux"),
+                        dir.join("lib").join(&stem).join("mod.mynux"),
+                        dir.join("src").join(&stem).with_extension("mynux"),
+                        dir.join("src").join(&stem).join("mod.mynux"),
+                        dir.join(&stem).with_extension("mynux"),
+                    ]
+                }
+            };
+            for cand in rels {
+                if cand.is_file() {
+                    return Some(cand);
+                }
+                searched.push(cand);
+            }
+        }
+        None
     }
 
     pub(crate) fn call_native(
@@ -848,6 +1030,185 @@ impl Runtime {
                 Ok(Value::text(json::stringify(&jv, pretty)))
             }
 
+            // ---------------- regex ----------------
+            ("regex", "is_match") => {
+                require_argc(name, &args, 2)?;
+                let pattern = arg_as_text_strict(&args[0], "regex.is_match 正则")?;
+                let text = arg_as_text_strict(&args[1], "regex.is_match 文本")?;
+                let ok = mynux_std::regex::is_match(&pattern, &text).map_err(RuntimeError::new)?;
+                Ok(Value::Bool(ok))
+            }
+            ("regex", "find") => {
+                require_argc(name, &args, 2)?;
+                let pattern = arg_as_text_strict(&args[0], "regex.find 正则")?;
+                let text = arg_as_text_strict(&args[1], "regex.find 文本")?;
+                let m = mynux_std::regex::find(&pattern, &text).map_err(RuntimeError::new)?;
+                Ok(m.map(Value::text).unwrap_or(Value::Null))
+            }
+            ("regex", "find_all") => {
+                require_argc(name, &args, 2)?;
+                let pattern = arg_as_text_strict(&args[0], "regex.find_all 正则")?;
+                let text = arg_as_text_strict(&args[1], "regex.find_all 文本")?;
+                let hits =
+                    mynux_std::regex::find_all(&pattern, &text).map_err(RuntimeError::new)?;
+                Ok(Value::list(hits.into_iter().map(Value::text).collect()))
+            }
+            ("regex", "captures") => {
+                require_argc(name, &args, 2)?;
+                let pattern = arg_as_text_strict(&args[0], "regex.captures 正则")?;
+                let text = arg_as_text_strict(&args[1], "regex.captures 文本")?;
+                let caps =
+                    mynux_std::regex::captures(&pattern, &text).map_err(RuntimeError::new)?;
+                match caps {
+                    Some(groups) => {
+                        Ok(Value::list(groups.into_iter().map(Value::text).collect()))
+                    }
+                    None => Ok(Value::Null),
+                }
+            }
+            ("regex", "replace") => {
+                require_argc(name, &args, 3)?;
+                let pattern = arg_as_text_strict(&args[0], "regex.replace 正则")?;
+                let text = arg_as_text_strict(&args[1], "regex.replace 文本")?;
+                let replacement =
+                    arg_as_text_strict(&args[2], "regex.replace 替换文本")?;
+                let out = mynux_std::regex::replace(&pattern, &text, &replacement)
+                    .map_err(RuntimeError::new)?;
+                Ok(Value::text(out))
+            }
+            ("regex", "split") => {
+                require_argc(name, &args, 2)?;
+                let pattern = arg_as_text_strict(&args[0], "regex.split 正则")?;
+                let text = arg_as_text_strict(&args[1], "regex.split 文本")?;
+                let parts =
+                    mynux_std::regex::split(&pattern, &text).map_err(RuntimeError::new)?;
+                Ok(Value::list(parts.into_iter().map(Value::text).collect()))
+            }
+
+            // ---------------- csv ----------------
+            ("csv", "parse") => {
+                require_argc(name, &args, 1)?;
+                let text = arg_as_text_strict(&args[0], "csv.parse 文本")?;
+                let rows = mynux_std::csv::parse(&text).map_err(RuntimeError::new)?;
+                Ok(Value::list(
+                    rows.into_iter()
+                        .map(|r| {
+                            Value::list(r.into_iter().map(Value::text).collect())
+                        })
+                        .collect(),
+                ))
+            }
+            ("csv", "stringify") => {
+                require_argc(name, &args, 1)?;
+                let rows = csv_value_to_rows(&args[0].value)?;
+                let out = mynux_std::csv::stringify(&rows);
+                Ok(Value::text(out))
+            }
+
+            // ---------------- net ----------------
+            ("net", "listen") => {
+                require_argc(name, &args, 2)?;
+                let host = arg_as_text_strict(&args[0], "net.listen 主机")?;
+                let port =
+                    mynux_std::net::validate_port(net_arg_int(&args[1], "net.listen 端口")?)?;
+                let listener =
+                    mynux_std::net::listen(&host, port).map_err(RuntimeError::new)?;
+                Ok(Value::Int(self.net_register(NetHandle::Listener(listener))))
+            }
+            ("net", "local_addr") => {
+                require_argc(name, &args, 1)?;
+                let id = net_handle_id(&args[0], "net.local_addr 句柄")?;
+                let addr = match self.net_get(id)? {
+                    NetHandle::Listener(l) => {
+                        mynux_std::net::local_addr(l).map_err(RuntimeError::new)?
+                    }
+                    NetHandle::Stream(_) => {
+                        return Err(RuntimeError::type_error(
+                            "net.local_addr 需要 Listener 句柄，实际为 Stream",
+                        ))
+                    }
+                };
+                Ok(Value::text(addr))
+            }
+            ("net", "local_port") => {
+                require_argc(name, &args, 1)?;
+                let id = net_handle_id(&args[0], "net.local_port 句柄")?;
+                let port = match self.net_get(id)? {
+                    NetHandle::Listener(l) => {
+                        mynux_std::net::local_port(l).map_err(RuntimeError::new)?
+                    }
+                    NetHandle::Stream(_) => {
+                        return Err(RuntimeError::type_error(
+                            "net.local_port 需要 Listener 句柄，实际为 Stream",
+                        ))
+                    }
+                };
+                Ok(Value::Int(port as i64))
+            }
+            ("net", "connect") => {
+                require_argc(name, &args, 3)?;
+                let host = arg_as_text_strict(&args[0], "net.connect 主机")?;
+                let port =
+                    mynux_std::net::validate_port(net_arg_int(&args[1], "net.connect 端口")?)?;
+                let timeout = mynux_std::net::validate_timeout_ms(net_arg_int(
+                    &args[2],
+                    "net.connect 超时",
+                )?)?;
+                let stream =
+                    mynux_std::net::connect(&host, port, timeout).map_err(RuntimeError::new)?;
+                Ok(Value::Int(self.net_register(NetHandle::Stream(stream))))
+            }
+            ("net", "accept") => {
+                require_argc(name, &args, 1)?;
+                let id = net_handle_id(&args[0], "net.accept 句柄")?;
+                let listener = match self.net_get(id)? {
+                    NetHandle::Listener(l) => l,
+                    NetHandle::Stream(_) => {
+                        return Err(RuntimeError::type_error(
+                            "net.accept 需要 Listener 句柄，实际为 Stream",
+                        ))
+                    }
+                };
+                let stream = mynux_std::net::accept(listener).map_err(RuntimeError::new)?;
+                Ok(Value::Int(self.net_register(NetHandle::Stream(stream))))
+            }
+            ("net", "send") => {
+                require_argc(name, &args, 2)?;
+                let id = net_handle_id(&args[0], "net.send 句柄")?;
+                let text = arg_as_text_strict(&args[1], "net.send 文本")?;
+                let handle = self.net_get_mut(id)?;
+                let NetHandle::Stream(stream) = handle else {
+                    return Err(RuntimeError::type_error(
+                        "net.send 需要 Stream 句柄，实际为 Listener",
+                    ));
+                };
+                let n = mynux_std::net::send(stream, &text).map_err(RuntimeError::new)?;
+                Ok(Value::Int(n as i64))
+            }
+            ("net", "recv") => {
+                require_argc(name, &args, 2)?;
+                let id = net_handle_id(&args[0], "net.recv 句柄")?;
+                let max = mynux_std::net::validate_max_bytes(net_arg_int(
+                    &args[1],
+                    "net.recv max_bytes",
+                )?)?;
+                let handle = self.net_get_mut(id)?;
+                let NetHandle::Stream(stream) = handle else {
+                    return Err(RuntimeError::type_error(
+                        "net.recv 需要 Stream 句柄，实际为 Listener",
+                    ));
+                };
+                let payload =
+                    mynux_std::net::recv(stream, max).map_err(RuntimeError::new)?;
+                Ok(Value::text(payload.unwrap_or_default()))
+            }
+            ("net", "close") => {
+                require_argc(name, &args, 1)?;
+                let id = net_handle_id(&args[0], "net.close 句柄")?;
+                self.net_close(id)?;
+                Ok(Value::Null)
+            }
+
             // ---------------- process ----------------
             ("process", "capture") | ("process", "run") | ("process", "spawn") => {
                 if args.is_empty() {
@@ -869,6 +1230,8 @@ impl Runtime {
                 };
                 self.run_process_native(mode, &cmd, cmd_args)
             }
+
+            ("crawl", _) => stdmod_crawl::call(name, &args),
 
             _ => Err(RuntimeError::new(format!(
                 "内建模块函数 {}.{} 未实现",
@@ -949,4 +1312,70 @@ fn value_to_json_inner(v: &Value, path: &mut HashSet<usize>) -> Result<JsonValue
         path.remove(&id);
     }
     result
+}
+
+/// Read a `std.net` handle id, rejecting non-Int arguments explicitly.
+fn net_handle_id(arg: &CmdArg, what: &str) -> Result<i64, RuntimeError> {
+    match &arg.value {
+        Value::Int(i) => Ok(*i),
+        other => Err(RuntimeError::type_error(format!(
+            "{} 需要 Int 句柄，实际为 {}",
+            what,
+            other.type_name()
+        ))),
+    }
+}
+
+/// Strict numeric argument for `std.net`: accepts only `Value::Int`.
+/// Float truncation and Text numeric-string parsing are intentionally NOT
+/// performed; those mismatches fail as `TypeError` instead of coercing.
+fn net_arg_int(arg: &CmdArg, what: &str) -> Result<i64, RuntimeError> {
+    match &arg.value {
+        Value::Int(i) => Ok(*i),
+        other => Err(RuntimeError::type_error(format!(
+            "{} 需要 Int，实际为 {}",
+            what,
+            other.type_name()
+        ))),
+    }
+}
+
+/// Validate a `csv.stringify` argument as `List[List[Text]]` and convert it
+/// to plain rows of strings for the pure CSV serializer.
+fn csv_value_to_rows(v: &Value) -> Result<Vec<Vec<String>>, RuntimeError> {
+    let top = match v {
+        Value::List(l) => l.borrow(),
+        other => {
+            return Err(RuntimeError::type_error(format!(
+                "csv.stringify 需要 List[List[Text]]，实际为 {}",
+                other.type_name()
+            )))
+        }
+    };
+    let mut rows = Vec::with_capacity(top.len());
+    for item in top.iter() {
+        let row = match item {
+            Value::List(r) => r.borrow(),
+            other => {
+                return Err(RuntimeError::type_error(format!(
+                    "csv.stringify 每行需要 List，实际为 {}",
+                    other.type_name()
+                )))
+            }
+        };
+        let mut fields = Vec::with_capacity(row.len());
+        for f in row.iter() {
+            match f {
+                Value::Text(t) => fields.push(t.as_ref().clone()),
+                other => {
+                    return Err(RuntimeError::type_error(format!(
+                        "csv.stringify 字段需要 Text，实际为 {}",
+                        other.type_name()
+                    )))
+                }
+            }
+        }
+        rows.push(fields);
+    }
+    Ok(rows)
 }

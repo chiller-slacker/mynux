@@ -1,0 +1,8 @@
+# WP-FE: 类泛型字段引用未声明类型 U（check rc=2，诊断 kind=未知类型参数）。
+class Box<T> {
+    field value U
+}
+
+function main {
+    echo "x"
+}

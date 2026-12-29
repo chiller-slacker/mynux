@@ -1,0 +1,7 @@
+class Lost extends nope.Missing {
+}
+
+function main {
+    echo "should not reach"
+    return 0
+}

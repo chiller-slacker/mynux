@@ -1,0 +1,11 @@
+async function worker {
+    return "no"
+}
+
+function main {
+    let f (worker)
+    let ignored (f.cancel)
+    let z (await f)
+    echo "unreachable:" $z
+    return 0
+}

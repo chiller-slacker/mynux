@@ -6,11 +6,16 @@
 # 使成品符号版本不超过目标环境。本脚本会如实暴露 stderr 中的警告，而不是把它抹掉。
 #
 # 用法：
-#   ./verify_ubuntu2204.sh --release-dir ./Mynux-0.4.0-Linux [--target 2.35] [--expected-tests N]
+#   ./verify_ubuntu2204.sh --release-dir ./Mynux-0.5.0-Linux [--target 2.35] [--expected-tests N]
 #
 # 退出码：0 全部通过；1 任一门禁失败；2 参数/环境错误。
 
 set -eu
+
+# Linux 验收：原生系统 PATH，剔除任何残留 Windows bin/posix（PE .exe）；
+# 不继承调用者 LD_LIBRARY_PATH。
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+unset LD_LIBRARY_PATH
 
 RELEASE_DIR="$(pwd)"
 TARGET="2.35"

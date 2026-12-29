@@ -57,12 +57,59 @@ pub struct StackFrame {
     pub is_method: bool,
 }
 
+/// One registered source plus its cached line-start byte offsets.
+///
+/// The offset index is computed once when the source is registered, so later
+/// source-line lookups are O(1) instead of rescanning the whole text for every
+/// reported diagnostic.  A source that surfaces several errors previously paid
+/// an O(L) rescan per error; this keeps the rendering linear in the number of
+/// reported locations rather than quadratic in source length.
+#[derive(Clone, Debug, Default)]
+struct SourceEntry {
+    source: String,
+    /// Byte offset of the first byte of each 1-based line; index 0 is 0.
+    line_starts: Vec<usize>,
+}
+
+impl SourceEntry {
+    fn new(source: String) -> Self {
+        let mut line_starts = Vec::with_capacity(source.len() / 8 + 1);
+        line_starts.push(0);
+        for (i, b) in source.bytes().enumerate() {
+            if b == b'\n' {
+                line_starts.push(i + 1);
+            }
+        }
+        Self { source, line_starts }
+    }
+
+    /// Return the trimmed text of the 1-based source line `line`, if present.
+    fn line(&self, line: u32) -> Option<&str> {
+        if line == 0 {
+            return None;
+        }
+        let idx = (line - 1) as usize;
+        let start = *self.line_starts.get(idx)?;
+        let end = self
+            .line_starts
+            .get(idx + 1)
+            .copied()
+            .unwrap_or(self.source.len());
+        let mut l = &self.source[start..end];
+        if l.ends_with('\n') {
+            l = &l[..l.len() - 1];
+        }
+        let l = l.strip_suffix('\r').unwrap_or(l);
+        Some(l)
+    }
+}
+
 /// Registered source texts used by the renderer to print the offending source
 /// line and caret.  Labels are file paths or module names; the runtime fills
 /// this in via [`crate::Runtime::register_source`].
 #[derive(Clone, Debug, Default)]
 pub struct SourceRegistry {
-    entries: Vec<(String, String)>,
+    entries: Vec<(String, SourceEntry)>,
 }
 
 impl SourceRegistry {
@@ -73,11 +120,11 @@ impl SourceRegistry {
     /// Register (or replace) the source text for a label.
     pub fn add(&mut self, label: impl Into<String>, source: impl Into<String>) {
         let label = label.into();
-        let source = source.into();
+        let entry = SourceEntry::new(source.into());
         if let Some(slot) = self.entries.iter_mut().find(|(l, _)| l == &label) {
-            slot.1 = source;
+            slot.1 = entry;
         } else {
-            self.entries.push((label, source));
+            self.entries.push((label, entry));
         }
     }
 
@@ -86,23 +133,16 @@ impl SourceRegistry {
         self.entries
             .iter()
             .find(|(l, _)| l == label)
-            .map(|(_, s)| s.as_str())
+            .map(|(_, s)| s.source.as_str())
     }
 
     /// Return the trimmed text of the 1-based source line `line`, if present.
     pub fn line(&self, label: &str, line: u32) -> Option<&str> {
-        let src = self.source(label)?;
-        line_of(src, line)
+        self.entries
+            .iter()
+            .find(|(l, _)| l == label)
+            .and_then(|(_, e)| e.line(line))
     }
-}
-
-fn line_of(src: &str, line: u32) -> Option<&str> {
-    if line == 0 {
-        return None;
-    }
-    src.split('\n')
-        .nth((line - 1) as usize)
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
 }
 
 fn caret_width(span: Span, src: &str) -> usize {
@@ -150,7 +190,7 @@ pub fn render_error(err: &RuntimeError, sources: &SourceRegistry) -> String {
             out.push_str(&format!("\n{}:{}:{}", loc, span.line, span.col));
 
             if let Some(src) = d.file.as_ref().and_then(|f| sources.source(f)) {
-                if let Some(line_text) = line_of(src, span.line) {
+                if let Some(line_text) = d.file.as_ref().and_then(|f| sources.line(f, span.line)) {
                     let visual = line_text.replace('\t', "    ");
                     out.push_str(&format!("\n{}", visual));
                     let width = caret_width(span, src);
@@ -161,7 +201,22 @@ pub fn render_error(err: &RuntimeError, sources: &SourceRegistry) -> String {
             }
         }
 
-        for frame in &d.stack {
+        // Cap the rendered call stack: a runaway recursive call can record
+        // hundreds of identical frames; dumping all of them produces tens of
+        // KB of internal frame noise (ISS-P0-01/03).  Keep the first few and
+        // last few frames and collapse the middle into a single note.
+        const FRAME_HEAD: usize = 4;
+        const FRAME_TAIL: usize = 4;
+        const FRAME_MAX: usize = FRAME_HEAD + FRAME_TAIL;
+        let frames = &d.stack;
+        let rendered: Vec<&StackFrame> = if frames.len() <= FRAME_MAX {
+            frames.iter().collect()
+        } else {
+            let mut head: Vec<&StackFrame> = frames.iter().take(FRAME_HEAD).collect();
+            head.extend(frames.iter().skip(frames.len() - FRAME_TAIL));
+            head
+        };
+        for frame in rendered {
             let loc = frame
                 .file
                 .clone()
@@ -174,6 +229,13 @@ pub fn render_error(err: &RuntimeError, sources: &SourceRegistry) -> String {
             out.push_str(&format!(
                 "\n  at {} {} ({}:{}:{})",
                 kind, frame.function, loc, frame.span.line, frame.span.col
+            ));
+        }
+        if frames.len() > FRAME_MAX {
+            out.push_str(&format!(
+                "\n  … 其余 {} 帧略（共 {} 帧）",
+                frames.len() - FRAME_MAX,
+                frames.len()
             ));
         }
     }
@@ -191,6 +253,29 @@ mod tests {
         let err = RuntimeError::new("plain failure");
         let text = render_error(&err, &SourceRegistry::new());
         assert_eq!(text, "运行时错误: plain failure");
+    }
+
+    #[test]
+    fn registry_line_index_handles_crlf_trailing_and_out_of_range() {
+        let mut reg = SourceRegistry::new();
+        reg.add(
+            "demo.mynux",
+            "let a = 1\r\nlet b = 2\r\nlet c = 3\r\n",
+        );
+        assert_eq!(reg.line("demo.mynux", 1), Some("let a = 1"));
+        assert_eq!(reg.line("demo.mynux", 2), Some("let b = 2"));
+        assert_eq!(reg.line("demo.mynux", 3), Some("let c = 3"));
+        // 末行（换行之后的空行）与越界行返回 None。
+        assert_eq!(reg.line("demo.mynux", 4), Some(""));
+        assert_eq!(reg.line("demo.mynux", 5), None);
+        assert_eq!(reg.line("demo.mynux", 0), None);
+        assert_eq!(reg.line("missing.mynux", 1), None);
+
+        // 无尾换行的单行源。
+        let mut one = SourceRegistry::new();
+        one.add("one", "echo hello");
+        assert_eq!(one.line("one", 1), Some("echo hello"));
+        assert_eq!(one.line("one", 2), None);
     }
 
     #[test]

@@ -1,0 +1,62 @@
+import std.net
+
+function main {
+    let l net.listen "127.0.0.1" 0
+    let port net.local_port $l
+
+    let c net.connect "127.0.0.1" $port 2000
+    let s net.accept $l
+
+    try {
+        net.accept $c
+    } catch e {
+        echo "err-variant:" $e.message
+    }
+
+    try {
+        net.local_port $c
+    } catch e {
+        echo "err-localport-variant:" $e.message
+    }
+
+    let n net.send $c "ping"
+    echo "sent:" $n
+    let got net.recv $s 1024
+    echo "recv:" $got
+
+    try {
+        net.recv $s "1024"
+    } catch e {
+        echo "err-maxbytes-type:" $e.message
+    }
+
+    let n2 net.send $s "pong"
+    echo "sent2:" $n2
+    let got2 net.recv $c 1024
+    echo "recv2:" $got2
+
+    net.close $c
+    net.close $s
+    net.close $l
+
+    try {
+        net.listen "127.0.0.1" 70000
+    } catch e {
+        echo "err-port:" $e.message
+    }
+    try {
+        net.recv 9999 1024
+    } catch e {
+        echo "err-bad-handle:" $e.message
+    }
+    try {
+        net.connect "127.0.0.1" 80 (-1)
+    } catch e {
+        echo "err-timeout:" $e.message
+    }
+    try {
+        net.connect "127.0.0.1" "80" 0
+    } catch e {
+        echo "err-port-type:" $e.message
+    }
+}

@@ -1,0 +1,6 @@
+enum Shape { Rect(w, h) Circle(r) }
+
+function main {
+    let x Shape.Rect(1)
+    echo $x
+}

@@ -1,0 +1,30 @@
+# Wave-3 泛型合法样例（check 应通过，rc=0）。
+# 擦除式泛型：类型参数仅为静态元数据，不产生运行时类型/指令。
+function id<T> x:T returns:T {
+    return x
+}
+
+function pair<T> a:T b:T {
+    return a
+}
+
+class Box<T> {
+    field value T
+
+    constructor value:T {
+        set self.value value
+    }
+
+    method get returns:T {
+        return self.value
+    }
+}
+
+function main {
+    let n id<Int>(42)
+    echo $n
+    let p pair<Int>(1, 2)
+    echo $p
+    let box Box<Int>(10)
+    echo (box.get)
+}

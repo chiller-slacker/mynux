@@ -1,0 +1,14 @@
+import std.json
+import std.collections
+
+function main {
+    let j json.parse "{\"a\": 1, \"b\": [true, null, \"s\"], \"c\": 2.5}"
+    echo "a:" $j.a
+    echo "b1:" (collections.get $j.b 1)
+    echo "b2:" (collections.get $j.b 2)
+    echo "str:" (json.stringify $j)
+    echo "arr:" (json.stringify (collections.list 1 2 3))
+    echo "null:" (json.stringify null)
+    echo "bool:" (json.stringify true)
+    echo "text:" (json.stringify "hi")
+}

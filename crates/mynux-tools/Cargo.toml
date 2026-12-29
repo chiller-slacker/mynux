@@ -1,0 +1,30 @@
+[package]
+name = "mynux-tools"
+version.workspace = true
+edition.workspace = true
+description = "Mynux 0.5 D2 tooling: LSP server, debugger protocol session, profiler engine (runtime observer hooks)"
+
+[lib]
+name = "mynux_tools"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mynux-lsp"
+path = "src/bin/mynux-lsp.rs"
+
+[[bin]]
+name = "mynux-dbg"
+path = "src/bin/mynux-dbg.rs"
+
+[[bin]]
+name = "mynux-prof"
+path = "src/bin/mynux-prof.rs"
+
+[dependencies]
+mynux-ast = { workspace = true }
+mynux-parser = { workspace = true }
+mynux-lexer = { workspace = true }
+mynux-resolver = { workspace = true }
+mynux-runtime = { workspace = true }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

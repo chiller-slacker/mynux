@@ -1,0 +1,18 @@
+# WP-FE: 双类型参数泛型类 Pair<K, V>（check rc=0）。
+# 字段/构造参数/方法返回标注引用类型参数 K、V；调用处显式类型实参 <Int, Text>。
+class Pair<K, V> {
+    field a K
+    field b V
+    constructor a:K b:V {
+        set self.a a
+        set self.b b
+    }
+    method first returns:K {
+        return self.a
+    }
+}
+
+function main {
+    let p Pair<Int, Text>(1, "x")
+    echo (p.first)
+}

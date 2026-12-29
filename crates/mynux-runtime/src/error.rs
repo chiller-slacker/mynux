@@ -128,4 +128,16 @@ impl fmt::Display for RuntimeError {
     }
 }
 
+impl From<String> for RuntimeError {
+    fn from(s: String) -> Self {
+        RuntimeError::new(s)
+    }
+}
+
+impl From<&str> for RuntimeError {
+    fn from(s: &str) -> Self {
+        RuntimeError::new(s.to_string())
+    }
+}
+
 impl std::error::Error for RuntimeError {}

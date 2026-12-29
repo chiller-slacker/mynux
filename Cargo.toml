@@ -14,10 +14,13 @@ members = [
     "crates/mynux-tests",
     "crates/mynux-bench",
     "crates/mynux-native",
+    "crates/mynux-crawl",
+    "crates/mynux-package",
+    "crates/mynux-tools",
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 
 [workspace.dependencies]
@@ -31,5 +34,7 @@ mynux-std = { path = "crates/mynux-std" }
 mynux-runtime = { path = "crates/mynux-runtime" }
 mynux-vm = { path = "crates/mynux-vm" }
 mynux-native = { path = "crates/mynux-native" }
+mynux-crawl = { path = "crates/mynux-crawl" }
+mynux-package = { path = "crates/mynux-package" }
 mynux-tests = { path = "crates/mynux-tests" }
 os_pipe = "=1.1.5"

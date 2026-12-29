@@ -1,0 +1,15 @@
+import std.collections
+
+enum MsgKind { Add(v) Note(t) }
+
+function main {
+    let acc collections.list
+    let i 0
+    while i < 200 {
+        let inner collections.list i
+        let m MsgKind.Add(inner)
+        collections.push $acc $m
+        set i i + 1
+    }
+    echo "made:" (collections.len $acc)
+}

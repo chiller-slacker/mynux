@@ -926,6 +926,11 @@ impl Runtime {
         if name == "command" {
             return Err(RuntimeError::new("command 后需要外部命令名"));
         }
+        // Language-facing async cancel: function-style counterpart of
+        // `future.cancel()`.  Both route to the same idempotent primitive.
+        if name == "async_cancel" {
+            return Ok(StageKind::Builtin(name.to_string()));
+        }
         // A command containing a path separator is always a filesystem path,
         // never a module/member dotted name (e.g. ./run.sh, ../a, /bin/echo).
         // Only unqualified names go through dotted member resolution.
@@ -939,6 +944,33 @@ impl Runtime {
             let segs: Vec<&str> = name.split('.').collect();
             if segs.iter().any(|s| s.is_empty()) {
                 return Err(RuntimeError::new(format!("无效命令名 '{}'", name)));
+            }
+            // `super.method` resolves to the parent of the method's declaring
+            // class; the receiver carries the original object as `self` at
+            // call time.
+            if segs[0] == "super" {
+                let _ = self
+                    .current_self
+                    .as_ref()
+                    .filter(|v| matches!(v, Value::Object(_)))
+                    .ok_or_else(|| RuntimeError::new("super 只能出现在类方法内部"))?;
+                let parent = self
+                    .current_method_class
+                    .as_ref()
+                    .ok_or_else(|| RuntimeError::new("super 只能出现在类方法内部"))?
+                    .parent
+                    .clone()
+                    .ok_or_else(|| RuntimeError::new("当前类没有父类，不能使用 super"))?;
+                if segs.len() != 2 {
+                    return Err(RuntimeError::new(format!(
+                        "不支持多级 super 调用 '{}'，请先用 let 取中间对象",
+                        name
+                    )));
+                }
+                return Ok(StageKind::Internal(InternalCall::Method {
+                    receiver: Value::Class(parent),
+                    method: segs[1].to_string(),
+                }));
             }
             if let Some(first) = env_get(env, segs[0]) {
                 match &first {
@@ -1178,6 +1210,25 @@ impl Runtime {
             self.stdin_stack.push(bytes);
         }
         let result = (|| -> Result<(i32, Option<Value>), RuntimeError> {
+            if name == "async_cancel" {
+                let args = self.eval_args(&stage.args, env)?;
+                if args.len() != 1 {
+                    return Err(RuntimeError::type_error(
+                        "async_cancel 需要 1 个 Future 参数",
+                    ));
+                }
+                let handle = match &args[0].value {
+                    Value::Future(h) => h.task,
+                    other => {
+                        return Err(RuntimeError::type_error(format!(
+                            "async_cancel 只接受 Future，得到 {}",
+                            other.type_name()
+                        )))
+                    }
+                };
+                let ok = self.async_cancel_bool(handle)?;
+                return Ok((0, Some(Value::Bool(ok))));
+            }
             let args = self.eval_args(&stage.args, env)?;
             let code = self.exec_builtin(name, &args, env)?;
             Ok((code, None))
@@ -2007,12 +2058,75 @@ fn is_env_name(s: &str) -> bool {
     is_identifier(s)
 }
 
-/// Split an unquoted expanded word on spaces only (newlines/tabs stay in the
-/// argument, matching the established Mynux contract for multiline variables).
+/// Split an unquoted expanded word into argv words.
+///
+/// A single-line value follows shell-style word splitting: runs of spaces
+/// separate words and leading/trailing spaces are dropped. A value that
+/// contains a newline is kept as **one** argument: newlines, tabs and the
+/// leading whitespace of continuation lines are multiline content rather than
+/// argv separators, so the original indentation is preserved verbatim (aligns
+/// with the VM backend). Tabs already never split (only spaces split).
 fn split_arg_words(s: &str) -> Vec<&str> {
+    if s.contains('\n') {
+        return vec![s];
+    }
     s.split(' ').filter(|p| !p.is_empty()).collect()
 }
 
 // Keep a use of HashMap import for future job table helpers.
 #[allow(dead_code)]
 type _JobMap = HashMap<u64, Rc<std::cell::RefCell<JobState>>>;
+
+#[cfg(test)]
+mod word_split_tests {
+    use super::split_arg_words;
+
+    #[test]
+    fn single_line_spaced_value_shell_splits() {
+        assert_eq!(split_arg_words("a b c"), vec!["a", "b", "c"]);
+        // leading/trailing spaces and repeated spaces collapse to shell words.
+        assert_eq!(split_arg_words("  a  b  "), vec!["a", "b"]);
+        assert_eq!(split_arg_words(""), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn multiline_value_kept_as_one_argument_preserving_indent() {
+        let v = "line1\n    indented";
+        let words = split_arg_words(v);
+        assert_eq!(words, vec![v]);
+        // continuation leading spaces survive verbatim.
+        assert_eq!(words[0], "line1\n    indented");
+    }
+
+    #[test]
+    fn multiline_value_with_two_lines_kept_whole() {
+        let v = "first\nsecond line";
+        assert_eq!(split_arg_words(v), vec![v]);
+    }
+
+    #[test]
+    fn tab_in_single_line_stays_in_word() {
+        // tabs are never argv separators (only spaces split).
+        assert_eq!(split_arg_words("a\tb"), vec!["a\tb"]);
+    }
+
+    #[test]
+    fn w4_r1_multiline_utf8_and_empty_line_kept_whole() {
+        let v = "中文第一行\n  中文第二行";
+        assert_eq!(split_arg_words(v), vec![v]);
+        let e = "first\n\nlast";
+        assert_eq!(split_arg_words(e), vec![e]);
+    }
+
+    #[test]
+    fn w4_r1_multiline_with_embedded_quotes_kept_whole() {
+        let v = "he said \"hi\" ok\n    second line";
+        assert_eq!(split_arg_words(v), vec![v]);
+    }
+
+    #[test]
+    fn w4_r1_crlf_multiline_value_kept_whole() {
+        let v = "line1\r\n    indented";
+        assert_eq!(split_arg_words(v), vec![v]);
+    }
+}

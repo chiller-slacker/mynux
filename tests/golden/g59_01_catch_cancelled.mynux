@@ -1,0 +1,16 @@
+async function worker {
+    return "no"
+}
+
+function main {
+    let f (worker)
+    let ignored (f.cancel)
+    try {
+        let z (await f)
+        echo "unreachable:" $z
+    } catch e {
+        echo "caught:" $e.message
+    }
+    echo "after"
+    return 0
+}

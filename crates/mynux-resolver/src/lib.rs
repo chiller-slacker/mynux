@@ -5,13 +5,14 @@
 //! This crate owns keyword/builtin tables and dynamic PATH discovery; the
 //! runtime owns user symbol tables.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
-pub const KEYWORDS_02: &[&str] = &[
-    "let",
+pub const KEYWORDS_02: &[&str] = &[    "let",
     "const",
     "set",
     "function",
@@ -44,6 +45,8 @@ pub const KEYWORDS_02: &[&str] = &[
     "false",
     "null",
     "self",
+    "async",
+    "await",
 ];
 
 pub const BUILTINS_02: &[&str] = &[
@@ -72,6 +75,25 @@ pub struct PathIndex {
     #[cfg(windows)]
     pathext: Vec<String>,
     cwd: PathBuf,
+    /// PATH + PATHEXT 原始环境值指纹：环境变化自动换键，旧缓存自然失效。
+    env_key: String,
+    /// 实例内正结果缓存（仅裸命令名命中项）；避免同一实例重复 `find_external`
+    /// 时反复拼接 PATHEXT。负结果只在全局缓存中做带存在性复检的正缓存，不做负缓存，
+    /// 以保证进程中途新建脚本/可执行文件后立即可见。
+    hit_cache: RefCell<std::collections::HashMap<String, PathBuf>>,
+}
+
+/// 进程内跨 `PathIndex` 实例共享的正结果缓存（runtime 每次外部命令查找都会新建
+/// `PathIndex::from_path_var`，仅靠实例缓存无法命中）。键为
+/// `(env_key, cwd, name)`；命中后仍以一次 `metadata` 复检文件可执行性，
+/// 文件被删除/替换时立即回退重扫，不做负缓存（新建命令永远不被负缓存挡住）。
+type GlobalHitKey = (String, PathBuf, String);
+static GLOBAL_HITS: OnceLock<Mutex<std::collections::HashMap<GlobalHitKey, PathBuf>>> = OnceLock::new();
+
+const GLOBAL_HITS_CAP: usize = 4096;
+
+fn global_hits() -> &'static Mutex<std::collections::HashMap<GlobalHitKey, PathBuf>> {
+    GLOBAL_HITS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
 impl PathIndex {
@@ -86,6 +108,8 @@ impl PathIndex {
     }
 
     fn build(path: OsString, cwd: PathBuf) -> Self {
+        #[allow(unused_mut)]
+        let mut env_key = path.to_string_lossy().to_string();
         let mut dirs = Vec::new();
         for d in env::split_paths(&path) {
             if !d.as_os_str().is_empty() {
@@ -97,6 +121,8 @@ impl PathIndex {
         #[cfg(windows)]
         {
             let raw = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+            env_key.push('\u{0}');
+            env_key.push_str(&raw);
             for ext in raw.split(';') {
                 let e = ext.trim().to_ascii_lowercase();
                 // Keep only executables that CreateProcess can launch directly.
@@ -116,6 +142,8 @@ impl PathIndex {
             #[cfg(windows)]
             pathext,
             cwd,
+            env_key,
+            hit_cache: RefCell::new(std::collections::HashMap::new()),
         }
     }
 
@@ -168,6 +196,38 @@ impl PathIndex {
             }
             return None;
         }
+        if let Some(cached) = self.hit_cache.borrow().get(name) {
+            if is_executable_file(cached) {
+                return Some(cached.clone());
+            }
+        }
+        let global_key = (self.env_key.clone(), self.cwd.clone(), name.to_string());
+        {
+            let guard = global_hits().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = guard.get(&global_key) {
+                if is_executable_file(cached) {
+                    self.hit_cache
+                        .borrow_mut()
+                        .insert(name.to_string(), cached.clone());
+                    return Some(cached.clone());
+                }
+            }
+        }
+        if let Some(found) = self.find_on_path(name) {
+            self.hit_cache
+                .borrow_mut()
+                .insert(name.to_string(), found.clone());
+            let mut guard = global_hits().lock().unwrap_or_else(|e| e.into_inner());
+            if guard.len() >= GLOBAL_HITS_CAP {
+                guard.clear();
+            }
+            guard.insert(global_key, found.clone());
+            return Some(found);
+        }
+        None
+    }
+
+    fn find_on_path(&self, name: &str) -> Option<PathBuf> {
         for dir in &self.dirs {
             let base = dir.join(name);
             if is_executable_file(&base) {
@@ -266,6 +326,13 @@ pub fn is_executable_file(path: &Path) -> bool {
         true
     }
 }
+
+mod borrow;
+
+pub use borrow::{borrow_check, BorrowDiagnostic};
+
+#[cfg(test)]
+mod tests;
 
 /// 0.2 rule: user functions and type names may not shadow PATH commands,
 /// language keywords or Mynux builtins.  Returns an explanatory message.

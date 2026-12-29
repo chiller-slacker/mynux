@@ -1,0 +1,116 @@
+[package]
+name = "mynux-crawl"
+version.workspace = true
+edition.workspace = true
+description = "Mynux 0.5 independent crawler engine (HTTP client, HTML parse, selectors, crawl queue)"
+
+[dependencies]
+
+# Windows 上经系统 WinHTTP（winhttp.dll）走 SChannel TLS；普通 system 链接，不引入 schannel/ring/openssl。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32",
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+] }
+
+# 非 Windows（Linux/macOS）经 native-tls 走系统 TLS 库；离线缓存内已有 0.2.18。
+# 本机无 C 编译器，该目标在 Windows 被 cfg 排除，需在 Kali/Ubuntu/macOS 复验。
+[target.'cfg(not(windows))'.dependencies]
+native-tls = "0.2"
+
+[[test]]
+name = "crawl_url"
+path = "../../tests/crawl/url.rs"
+
+[[test]]
+name = "crawl_html"
+path = "../../tests/crawl/html_parser.rs"
+
+[[test]]
+name = "crawl_selectors"
+path = "../../tests/crawl/selectors.rs"
+
+[[test]]
+name = "crawl_client_local"
+path = "../../tests/crawl/client_local.rs"
+
+[[test]]
+name = "crawl_retry"
+path = "../../tests/crawl/retry.rs"
+
+[[test]]
+name = "crawl_concurrency"
+path = "../../tests/crawl/concurrency.rs"
+
+[[test]]
+name = "crawl_e2e"
+path = "../../tests/crawl/e2e.rs"
+
+[[test]]
+name = "crawl_https"
+path = "../../tests/crawl/https.rs"
+
+[[test]]
+name = "crawl_body_limit"
+path = "../../tests/crawl/body_limit.rs"
+
+[[test]]
+name = "crawl_links"
+path = "../../tests/crawl/links_extract.rs"
+
+[[test]]
+name = "crawl_encoding"
+path = "../../tests/crawl/encoding.rs"
+
+[[test]]
+name = "crawl_retry_after_date"
+path = "../../tests/crawl/retry_after_date.rs"
+
+[[test]]
+name = "crawl_lang_bridge"
+path = "../../tests/crawl/lang_bridge.rs"
+
+[[test]]
+name = "crawl_winhttp_timeout"
+path = "../../tests/crawl/winhttp_timeout.rs"
+
+[[test]]
+name = "crawl_decompress_limit"
+path = "../../tests/crawl/decompress_limit.rs"
+
+[[test]]
+name = "crawl_slow_drip"
+path = "../../tests/crawl/slow_drip.rs"
+
+[[test]]
+name = "crawl_request_once"
+path = "../../tests/crawl/request_once.rs"
+
+[[test]]
+name = "crawl_robots"
+path = "../../tests/crawl/robots.rs"
+
+[[test]]
+name = "crawl_cookies"
+path = "../../tests/crawl/cookies.rs"
+
+[[test]]
+name = "crawl_selectors2"
+path = "../../tests/crawl/selectors2.rs"
+
+[[test]]
+name = "crawl_encoding_text"
+path = "../../tests/crawl/encoding_text.rs"
+
+[[test]]
+name = "crawl_crawl_stats"
+path = "../../tests/crawl/crawl_stats.rs"
+
+[[example]]
+name = "crawl_basic_fetch"
+path = "../../examples/crawl/basic_fetch.rs"
+
+[[example]]
+name = "crawl_tls_roundtrip"
+path = "../../examples/crawl/tls_roundtrip.rs"

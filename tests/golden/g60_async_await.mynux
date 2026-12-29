@@ -1,0 +1,13 @@
+async function mk v:Text returns:Text {
+    return "got:" + v
+}
+
+function main {
+    let a (mk "one")
+    let b (mk "two")
+    let x (await a)
+    let y (await b)
+    echo $x
+    echo $y
+    return 0
+}

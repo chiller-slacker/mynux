@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   从 Mynux Windows 发布压缩包编译 Inno Setup 安装向导。
 
@@ -13,7 +13,7 @@
   Windows 发布压缩包路径；缺省取桌面 Mynux-<Version>-Windows.zip。
 
 .PARAMETER Version
-  版本号，默认 0.4.0。
+  版本号，默认 0.5.0。
 
 .PARAMETER StageDir
   解包 staging 目录，缺省 .work\continuation-installer\win-stage。
@@ -25,12 +25,12 @@
   ISCC.exe 路径；缺省在 PATH 与常见安装目录查找。
 
 .EXAMPLE
-  .\build_installer.ps1 -ReleaseZip C:\Users\Administrator\Desktop\Mynux-0.4.0-Windows.zip -Version 0.4.0
+  .\build_installer.ps1 -ReleaseZip C:\Users\Administrator\Desktop\Mynux-0.5.0-Windows.zip -Version 0.5.0
 #>
 [CmdletBinding()]
 param(
   [string]$ReleaseZip,
-  [string]$Version = '0.4.0',
+  [string]$Version = '0.5.0',
   [string]$StageDir,
   [string]$OutDir,
   [string]$IsccPath,
@@ -70,7 +70,9 @@ if ($top -and -not (Test-Path (Join-Path $StageDir 'mynux.exe'))) {
 
 # 2) staging 关键条目自检（与 package-release.py 的门禁口径一致）
 $required = @('mynux.exe', 'mynuxc.exe', 'mynux.cmd', 'mynux.ps1', 'mynux.toml',
-              'app\main.mynux', 'app\utils.mynux')
+              'app\main.mynux', 'app\utils.mynux',
+              # CLI 转发兄弟二进制：缺一则 mynux lsp/debug/prof 无法定位。
+              'bin\mynux-lsp.exe', 'bin\mynux-dbg.exe', 'bin\mynux-prof.exe')
 $missing = @()
 foreach ($rel in $required) {
   if (-not (Test-Path (Join-Path $StageDir $rel))) { $missing += $rel }

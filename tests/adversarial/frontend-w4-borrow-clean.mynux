@@ -1,0 +1,18 @@
+# WP-FE: 借用检查干净样例（默认模式与 --strict-borrow 均 rc=0）。
+# 普通引用别名、返回形参、循环绑定返回均不属于逃逸/独占冲突。
+function add a:Int b:Int returns:Int {
+    return a + b
+}
+
+function first xs {
+    for i in xs {
+        return i
+    }
+}
+
+function main {
+    let a 1
+    let b a
+    let s add b 2
+    echo $s
+}

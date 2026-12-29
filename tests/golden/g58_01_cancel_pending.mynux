@@ -1,0 +1,21 @@
+import std.collections
+
+async function worker xs {
+    xs.push "side"
+    return "done"
+}
+
+function main {
+    let xs collections.list
+    let f (worker $xs)
+    let first (f.cancel)
+    echo "first:" $first
+    let second (f.cancel)
+    echo "second:" $second
+    echo "len:" (collections.len $xs)
+    let g (worker $xs)
+    let fc (async_cancel $g)
+    echo "fn-style:" $fc
+    echo "len2:" (collections.len $xs)
+    return 0
+}

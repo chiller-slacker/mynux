@@ -1,0 +1,32 @@
+import std.crawl
+import std.collections
+
+function main {
+    let html "<!doctype html><html><head><title>My Page</title></head><body><h1 class='head'>Hello</h1><a href='/x'>X</a><a href='https://example.com/y'>Y</a><p id='note'>Note text</p></body></html>"
+
+    echo "title:" (crawl.title "$html")
+
+    let links crawl.links "$html" "http://127.0.0.1:8080/root"
+    echo "links:" $links
+
+    let h1 crawl.select "$html" "h1"
+    echo "h1:" $h1
+
+    let note crawl.select "$html" "#note"
+    echo "note:" $note
+
+    let hrefs crawl.select_attr "$html" "a" "href"
+    echo "hrefs:" $hrefs
+
+    let opts collections.map "timeout_ms" 200 "max_attempts" 1 "user_agent" "mynux-g56/0.1"
+    let res crawl.fetch_opts "http://127.0.0.1:1/" $opts
+    echo "status:" $res.status
+    echo "ok:" $res.ok
+    echo "error-kind:" $res.error_kind
+
+    try {
+        crawl.select "$html" ""
+    } catch e {
+        echo "err-selector:" $e.message
+    }
+}

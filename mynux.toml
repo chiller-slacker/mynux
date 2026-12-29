@@ -1,5 +1,5 @@
 [package]
 name = "mynux-workspace-demo"
-version = "0.4.0"
-edition = "0.3"
-description = "Mynux 0.4 工程根目录（模块导入以本目录为项目根）"
+version = "0.5.0"
+edition = "0.5"
+description = "Mynux 0.5 工程根目录（模块导入以本目录为项目根）"

@@ -1,0 +1,19 @@
+is_match: true
+is_match_no: false
+find: 123
+find_none: null
+find_all: ["1", "22", "333"]
+captures: ["42-7", "42", "7"]
+captures_missing: ["42", "42", ""]
+captures_none: null
+replace: a b c
+split: ["a", "b", "c", "d"]
+err-bad-pattern: 正则表达式编译失败: regex parse error:
+    [a-z
+    ^
+error: unclosed character class
+err-unsupported: 正则表达式编译失败: regex parse error:
+    (a)\1
+       ^^
+error: backreferences are not supported
+err-type: TypeError: regex.is_match 正则 需要 Text，实际为 Int

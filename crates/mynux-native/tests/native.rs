@@ -5,7 +5,7 @@
 //! VM is used here solely to mirror the same bytecode the backend consumes and
 //! to assert parity, never to execute the native program.
 
-use mynux_native::{compile_once, run_vm_fallback, ErrorKind, NativeError};
+use mynux_native::{compile_once, run_vm_fallback, set_test_step_budget, ErrorKind, NativeError};
 
 const PRIME_2000: &str = r#"
 function is_prime n:Int returns:Int {
@@ -178,11 +178,12 @@ fn unsupported_error_is_structured() {
 
 // --- Conservative closed-type guards (regression for the two release FAILs) ---
 
-/// n07: an `Int`-declared function called with a Text argument must be
-/// refused before codegen (no Text->Int coercion in the native subset),
-/// instead of lowering the handle as a bare i64 and printing `0`.
+/// n07: an `Int`-declared function called with a Text argument hits the
+/// native machine-code parameter guard (no Text->Int coercion in the subset),
+/// producing the same `TypeError` as the VM/run backend instead of lowering
+/// the handle as a bare i64 and printing `0`.
 #[test]
-fn n07_int_param_receiving_text_is_rejected() {
+fn n07_int_param_receiving_text_hits_native_type_guard() {
     let src = r#"
 function identity x:Int returns:Int {
     return x
@@ -193,18 +194,22 @@ function main {
     return 0
 }
 "#;
-    match compile_once(src) {
-        Ok(_) => panic!("Int parameter receiving Text must be refused before codegen"),
-        Err(err) => {
-            assert_eq!(err.kind, ErrorKind::Unsupported, "error: {err}");
-        }
+    let program = compile_once(src).expect("param mismatch must lower to a native guard");
+    let outcome = program.execute().expect("native run records the guard fault");
+    let err = outcome.error.as_ref().expect("param guard must record a TypeError");
+    assert!(outcome.is_type_error, "error: {err}");
+    assert!(err.contains("参数类型不匹配：需要 Int，实际为 Text"), "error: {err}");
+    assert!(outcome.stdout.is_empty());
+    for ev in program.evidence() {
+        assert!(ev.code_bytes > 0, "chunk `{}` produced no code", ev.name);
     }
 }
 
-/// n08: an `if` condition that is an Int (not a Bool) must be refused. The
-/// native subset does not coerce an i64 to a boolean at the branch guard.
+/// n08: an `if` condition that is an Int (not a Bool) hits the native
+/// machine-code condition guard, producing the same `TypeError` as the VM/run
+/// backend. The native subset does not coerce an i64 to a boolean.
 #[test]
-fn n08_non_bool_condition_is_rejected() {
+fn n08_non_bool_condition_hits_native_type_guard() {
     let src = r#"
 function main {
     if 1 {
@@ -213,12 +218,12 @@ function main {
     return 0
 }
 "#;
-    match compile_once(src) {
-        Ok(_) => panic!("non-Bool branch condition must be refused before codegen"),
-        Err(err) => {
-            assert_eq!(err.kind, ErrorKind::Unsupported, "error: {err}");
-        }
-    }
+    let program = compile_once(src).expect("condition mismatch must lower to a native guard");
+    let outcome = program.execute().expect("native run records the guard fault");
+    let err = outcome.error.as_ref().expect("condition guard must record a TypeError");
+    assert!(outcome.is_type_error, "error: {err}");
+    assert!(err.contains("条件必须是 Bool，实际为 Int"), "error: {err}");
+    assert!(outcome.stdout.is_empty());
 }
 
 /// Text equality is not a handle comparison: two strings compared with `==`
@@ -351,23 +356,25 @@ function main {
 }
 
 /// A `main` declared `returns:Bool` is a CLI-level TypeError (the full run
-/// exits 2: "main 必须返回 Int 或 Null，实际返回 Bool"). The native subset
-/// must not coerce that bare i64 into a 0/1 exit code, so it refuses such a
-/// program up front (`Unsupported`) and defers to the complete tree/run
-/// backend. Helper functions may still return Bool (see
+/// exits 2: "main 必须返回 Int 或 Null，实际返回 Bool"). The machine code still
+/// executes, then the native outcome attaches the same CLI-level check, so the
+/// native path reports the `TypeError` instead of coercing the bare i64 into a
+/// 0/1 exit code. Helper functions may still return Bool (see
 /// `typed_bool_return_in_mixed_echo`).
 #[test]
-fn main_bool_return_is_rejected_for_fallback() {
+fn main_bool_return_reports_cli_type_guard() {
     for src in [
         "function main returns:Bool {\n    return 3 < 4\n}",
         "function main returns:Bool {\n    return 3 > 4\n}",
     ] {
-        match compile_once(src) {
-            Ok(_) => {
-                panic!("Bool main must be refused before codegen; the full CLI run reports exit 2")
-            }
-            Err(err) => assert_eq!(err.kind, ErrorKind::Unsupported, "error: {err}"),
-        }
+        let program = compile_once(src).expect("Bool main lowers to native machine code");
+        let outcome = program.execute().expect("native run completes the CLI check");
+        let err = outcome.error.as_ref().expect("CLI main check must record a TypeError");
+        assert!(outcome.is_type_error, "error: {err}");
+        assert!(
+            err.contains("main 必须返回 Int 或 Null，实际返回 Bool"),
+            "error: {err}"
+        );
     }
 }
 
@@ -491,6 +498,111 @@ function main {
     }
 }
 
+/// A bare statement-level call discards its return value through `Op::Pop`.
+/// The Pop lowering must compile and run natively (no VM fallback), and the
+/// discarded value has no observable side effect.
+#[test]
+fn pop_discards_bare_call_return_natively() {
+    let src = r#"
+function one returns:Int {
+    return 1
+}
+function main {
+    one
+    echo "ok"
+    return 0
+}
+"#;
+    let program = compile_once(src).expect("Pop lowering accepts the bare-call subset");
+    let native = program.execute().expect("native run");
+    let (vm_out, _) = run_vm_fallback(src).expect("VM fallback runs");
+    assert_eq!(native.stdout.trim_end(), vm_out.trim_end());
+    assert_eq!(native.stdout.trim_end(), "ok");
+    assert_eq!(native.exit_code, 0);
+    assert!(native.error.is_none());
+}
+
+/// n11/n11b: a bare-call infinite recursion must hit the native 512-depth
+/// guard on the machine-code path (the `Pop` after the call no longer forces a
+/// VM fallback), not a VM/tree fallback.
+#[test]
+fn bare_call_recursion_hits_native_depth_guard() {
+    let src = r#"
+function loop returns:Int {
+    return (loop)
+}
+function main {
+    loop
+    return 0
+}
+"#;
+    let program = compile_once(src).expect("recursive bare-call program lowers to native");
+    let outcome = program.execute().expect("native run returns the guarded fault");
+    // The fault is recorded on the outcome; the CLI derives exit code 1 from
+    // the presence of `error`, mirroring the divide-by-zero contract.
+    assert!(
+        outcome
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("递归/调用深度超过 512"),
+        "error: {:?}",
+        outcome.error
+    );
+    assert!(outcome.stdout.is_empty());
+    // Real machine code was produced for every chunk.
+    for ev in program.evidence() {
+        assert!(ev.code_bytes > 0, "chunk `{}` produced no code", ev.name);
+    }
+}
+
+/// An infinite `while` must be refused by the native step budget instead of
+/// running forever. The test shrinks the budget so the fault is reached
+/// immediately; the diagnostic stays a clean runtime fault with no internals.
+#[test]
+fn infinite_loop_is_stopped_by_step_budget() {
+    set_test_step_budget(Some(200));
+    let src = r#"
+function main {
+    while true {
+        let x 1
+    }
+    return 0
+}
+"#;
+    let program = compile_once(src).expect("infinite-while lowers to native");
+    let outcome = program.execute().expect("native run returns the budget fault");
+    set_test_step_budget(None);
+    let err = outcome.error.as_ref().unwrap();
+    assert!(err.contains("步数超过上限"), "error: {err}");
+    assert!(outcome.stdout.is_empty());
+}
+
+/// A bounded loop under the (shrunk) budget must still finish: the step guard
+/// must not kill a legitimate finite loop.
+#[test]
+fn bounded_loop_survives_step_budget() {
+    set_test_step_budget(Some(10_000));
+    let src = r#"
+function main {
+    let i 0
+    while i < 50 {
+        set i i + 1
+    }
+    echo "done" $i
+    return 0
+}
+"#;
+    let program = compile_once(src).expect("bounded while lowers to native");
+    let native = program.execute().expect("native run");
+    set_test_step_budget(None);
+    let (vm_out, _) = run_vm_fallback(src).expect("VM fallback runs");
+    assert_eq!(native.stdout.trim_end(), vm_out.trim_end());
+    assert_eq!(native.stdout.trim_end(), "done 50");
+    assert_eq!(native.exit_code, 0);
+    assert!(native.error.is_none());
+}
+
 /// A read-only `const` that is only read (never reassigned) still compiles and
 /// runs natively; the guard rejects writes only, not const definitions.
 #[test]
@@ -507,4 +619,237 @@ function main {
     let (vm_out, _) = run_vm_fallback(src).expect("VM fallback runs");
     assert_eq!(native.stdout.trim_end(), vm_out.trim_end());
     assert_eq!(native.stdout.trim_end(), "fixed: 1");
+}
+
+// --- AOT pre-link pipeline (wave-3) ---
+
+/// AOT v0.1: a subset-valid program passes the native lowering and dumps a
+/// machine-code/reloc manifest at build time. The standalone link stage is not
+/// yet available offline, so `aot_compile` rejects the build with an
+/// Unsupported (non-fallback) error; it must not silently shell out to an
+/// interpreter.
+#[test]
+fn aot_prelink_dumps_manifest_and_rejects_link_stage() {
+    let src = r#"
+function main {
+    let a 40
+    let b 2
+    echo "sum" $a + $b
+    return 0
+}
+"#;
+    let out = std::env::temp_dir().join("mynux_aot_test.exe");
+    let res = mynux_native::aot_compile(src, out.to_str().unwrap());
+    let err = match res {
+        Ok(_) => panic!("v0.1 must not return Ok before the standalone link stage"),
+        Err(e) => e,
+    };
+    assert_eq!(err.kind, ErrorKind::Unsupported, "error: {err}");
+    assert!(
+        err.message.contains("独立可执行链接"),
+        "error: {err} must name the v0.1 link blocker"
+    );
+    // The sidecar manifest must have been written from real lowered code.
+    let manifest_path = format!("{}.manifest.txt", out.to_str().unwrap());
+    let manifest = std::fs::read_to_string(&manifest_path)
+        .expect("AOT manifest sidecar should be written");
+    assert!(manifest.contains("chunk"), "manifest: {manifest}");
+    let _ = std::fs::remove_file(&manifest_path);
+}
+
+/// AOT rejects an out-of-subset program at build time, before any artifact is
+/// considered, with the underlying native Unsupported reason.
+#[test]
+fn aot_rejects_container_program_at_build_time() {
+    let src = r#"
+function main {
+    let xs (collections.list 1 2 3)
+    return 0
+}
+"#;
+    let out = std::env::temp_dir().join("mynux_aot_reject.exe");
+    let res = mynux_native::aot_compile(src, out.to_str().unwrap());
+    let err = res.expect_err("container program must be rejected at AOT build time");
+    assert_eq!(err.kind, ErrorKind::Unsupported, "error: {err}");
+}
+
+// --- Type guards lowered into native machine code (wave-3) ---
+
+/// p03a / n12: a chunk that declares an Int return but never executes an
+/// explicit `return` falls through to the VM's implicit Null return. The
+/// native machine-code fallthrough guard records the matching TypeError
+/// (`需要 Int，实际为 Null`) instead of synthesizing a silent zero.
+#[test]
+fn missing_return_hits_native_null_guard() {
+    let src = r#"
+function no_return returns:Int {
+    let x 1
+}
+function main {
+    echo (no_return)
+    return 0
+}
+"#;
+    let program = compile_once(src).expect("missing-return chunk lowers to a native guard");
+    let outcome = program.execute().expect("native run records the fallthrough guard");
+    let err = outcome
+        .error
+        .as_ref()
+        .expect("fallthrough guard must record a TypeError");
+    assert!(outcome.is_type_error, "error: {err}");
+    assert!(
+        err.contains("函数 'no_return' 声明返回 Int：需要 Int，实际为 Null"),
+        "error: {err}"
+    );
+}
+
+/// p03c / n14: a chunk declared `returns:Text` that returns an Int hits the
+/// native machine-code return-type guard with the VM-aligned message
+/// (`需要 Text，实际为 Int`).
+#[test]
+fn wrong_return_type_hits_native_type_guard() {
+    let src = r#"
+function f returns:Text {
+    return 1
+}
+function main {
+    echo (f)
+    return 0
+}
+"#;
+    let program = compile_once(src).expect("return mismatch lowers to a native guard");
+    let outcome = program.execute().expect("native run records the return guard");
+    let err = outcome.error.as_ref().expect("return guard must record a TypeError");
+    assert!(outcome.is_type_error, "error: {err}");
+    assert!(
+        err.contains("函数 'f' 声明返回 Text：需要 Text，实际为 Int"),
+        "error: {err}"
+    );
+}
+
+/// An uncalled helper whose body mismatches its declared return type must NOT
+/// fault: the return-type guard only fires when the function frame actually
+/// returns (VM parity, see `mynux-vm` `Op::Return`). The AOT lowering emits the
+/// guard path inside the uncalled chunk but never enters it from `main`.
+#[test]
+fn uncalled_return_mismatch_does_not_trip_native_guard() {
+    let src = r#"
+function f returns:Int { return "x" }
+function main { return 0 }
+"#;
+    let program = compile_once(src).expect("uncalled mismatch lowers to a native program");
+    let outcome = program.execute().expect("main runs; f is never entered");
+    assert_eq!(outcome.exit_code, 0, "exit: {outcome:?}");
+    assert!(outcome.stdout.is_empty(), "stdout: {outcome:?}");
+    assert!(outcome.error.is_none(), "error: {:?}", outcome.error);
+    assert!(!outcome.is_type_error, "must not be a TypeError");
+}
+
+/// Guarded failing programs keep the native error aligned with the VM fallback
+/// core message: the VM produces the same `需要 X，实际为 Y` substring.
+#[test]
+fn native_type_guard_messages_match_vm_fallback() {
+    let cases = [
+        (
+            r#"
+function identity x:Int returns:Int {
+    return x
+}
+function main {
+    let r (identity "bad")
+    echo $r
+    return 0
+}
+"#,
+            "需要 Int，实际为 Text",
+        ),
+        (
+            r#"
+function f returns:Text {
+    return 1
+}
+function main {
+    echo (f)
+    return 0
+}
+"#,
+            "需要 Text，实际为 Int",
+        ),
+    ];
+    for (src, needle) in cases {
+        let program = compile_once(src).expect("case lowers to native");
+        let outcome = program.execute().expect("native run");
+        let err = outcome.error.as_ref().expect("expected TypeError");
+        assert!(outcome.is_type_error, "error: {err}");
+        assert!(err.contains(needle), "error: {err} missing {needle}");
+    }
+}
+
+// --- stdlib differential: native defers to run/VM, results match (wave-3) ---
+
+/// Shared differential assertion: a stdlib program outside the native subset
+/// must be refused up front with an explainable `Unsupported`, and the VM
+/// fallback must produce the same stdout / exit code the run backend yields.
+fn assert_stdlib_fallback_matches(src: &str, expected: &[&str]) {
+    let err = match compile_once(src) {
+        Ok(_) => panic!("stdlib program must be deferred to the VM, not compiled to machine code"),
+        Err(e) => e,
+    };
+    assert_eq!(
+        err.kind,
+        ErrorKind::Unsupported,
+        "error: {err} must be the build-time defer kind"
+    );
+    assert!(
+        err.message.contains("unsupported opcode") || err.message.contains("subset"),
+        "defer reason must be explainable: {err}"
+    );
+
+    let (stdout, exit) = run_vm_fallback(src)
+        .expect("VM fallback must execute the stdlib program without side-effecting native code");
+    assert_eq!(exit, 0, "fallback exit: {exit}; stdout: {stdout}");
+    for needle in expected {
+        assert!(stdout.contains(needle), "fallback stdout 缺少 `{needle}`:\n{stdout}");
+    }
+}
+
+#[test]
+fn stdlib_collections_fallback_matches_run() {
+    let src = r#"
+import std.collections
+function main {
+    let xs collections.list 1 2 3
+    echo "len:" (collections.len $xs)
+    echo "first:" (collections.get $xs 0)
+    return 0
+}
+"#;
+    assert_stdlib_fallback_matches(src, &["len: 3", "first: 1"]);
+}
+
+#[test]
+fn stdlib_regex_and_text_fallback_matches_run() {
+    let src = r#"
+import std.regex
+import std.text
+function main {
+    echo "match:" (regex.is_match "\d+" "abc 123")
+    echo "tlen:" (text.len "hello")
+    return 0
+}
+"#;
+    assert_stdlib_fallback_matches(src, &["match: true", "tlen: 5"]);
+}
+
+#[test]
+fn stdlib_csv_fallback_matches_run() {
+    let src = r#"
+import std.csv
+function main {
+    let rows csv.parse "a,b,c"
+    echo "rows:" $rows
+    return 0
+}
+"#;
+    assert_stdlib_fallback_matches(src, &["rows: [[\"a\", \"b\", \"c\"]]"]);
 }

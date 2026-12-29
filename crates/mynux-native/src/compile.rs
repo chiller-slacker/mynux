@@ -26,13 +26,22 @@ use mynux_vm::{compile_program, Chunk, Op, VmProgram};
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    types, AbiParam, Block, BlockArg, Function, InstBuilder, Signature, UserFuncName, Value,
+    types, AbiParam, Block, BlockArg, ExternalName, Function, InstBuilder, MemFlagsData, Signature, UserFuncName,
+    Value,
 };
+use cranelift_codegen::isa::{lookup as isa_lookup, CallConv, OwnedTargetIsa};
+use cranelift_codegen::settings::{self, Configurable};
+use cranelift_codegen::RelocTarget;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
+use target_lexicon::Triple;
 
-use crate::bridge::{self, ECHO_BOOL, ECHO_INT, ECHO_LINE, ECHO_LIT, PANIC};
+use crate::aot::AotTarget;
+use crate::bridge::{
+    self, DEPTH_ENTER, DEPTH_EXIT, ECHO_BOOL, ECHO_INT, ECHO_LINE, ECHO_LIT, PANIC,
+    STEP_TICK, TYPE_ERROR,
+};
 use crate::error::NativeError;
 
 // ---------------------------------------------------------------------------
@@ -46,6 +55,7 @@ enum Tag {
     Int,
     Bool,
     Text,
+    Null,
 }
 
 impl Tag {
@@ -54,20 +64,29 @@ impl Tag {
             Tag::Int => "Int",
             Tag::Bool => "Bool",
             Tag::Text => "Text",
+            Tag::Null => "Null",
         }
     }
 }
 
 /// Map a declared VM type annotation to the native representation tag.
-/// Returns `None` for untyped or non-Int/Bool/Text declarations, which the
+/// Returns `None` for untyped or non-Int/Bool/Text/Null declarations, which the
 /// conservative subset cannot prove and must defer to the VM.
 fn tag_from_decl(ty: Option<&str>) -> Option<Tag> {
     match ty {
         Some("Int") => Some(Tag::Int),
         Some("Bool") => Some(Tag::Bool),
         Some("Text") => Some(Tag::Text),
+        Some("Null") => Some(Tag::Null),
         _ => None,
     }
+}
+
+/// Map a declared VM type annotation to its VM `type_name()` spelling, used in
+/// the guard diagnostics. Returns `None` for types the native subset cannot
+/// represent.
+fn decl_label(ty: Option<&str>) -> Option<&'static str> {
+    tag_from_decl(ty).map(|t| t.label())
 }
 
 /// Check whether a `CheckType` annotation is representable inside the native
@@ -106,6 +125,7 @@ fn op_supported(op: &Op) -> bool {
         | Op::CheckBool
         | Op::Call(_, _)
         | Op::Return
+        | Op::Pop
         | Op::Print(_) => true,
         Op::CheckType(ty) => guard_type_supported(ty),
         // Everything below is outside the proven subset and must go to the VM.
@@ -114,7 +134,6 @@ fn op_supported(op: &Op) -> bool {
         | Op::LoadGlobal(_)
         | Op::DefineGlobal(_)
         | Op::SetGlobal(_)
-        | Op::Pop
         | Op::JumpIfFalseKeep(_)
         | Op::JumpIfTrueKeep(_)
         | Op::MakeList(_)
@@ -134,7 +153,9 @@ fn op_supported(op: &Op) -> bool {
         | Op::ListLen
         | Op::ListGet
         | Op::PushEnumDef { .. }
-        | Op::Throw => false,
+        | Op::Throw
+        | Op::PushModule(_)
+        | Op::ImportRuntimeError(_) => false,
     }
 }
 
@@ -152,6 +173,19 @@ fn inert_tail_len(code: &[Op]) -> usize {
     }
 }
 
+/// Per-chunk bytecode upper bound for the native codegen. A chunk whose body
+/// exceeds this is refused up front and defers to the complete run backend
+/// instead of letting a pathological expression reach deep codegen / JIT
+/// emission. This is a safety backstop, not a semantic limit: the run/VM
+/// backends keep their own, larger budgets.
+///
+/// Calibrated by `examples/threshold_probe.rs` on this host: the straight-line
+/// addition chain lowers and verifies cleanly with no VerifierError through
+/// 180k body ops (code ~3.25 bytes/op, stdout correct, no runtime fault); the
+/// backstop is set below that observed ceiling with headroom. The upstream
+/// parser / VM compilation recursion remains the shared ceiling at larger N.
+const MAX_OPS_PER_CHUNK: usize = 120_000;
+
 /// Validate a chunk's bytecode and record its entry/branch target PCs.
 fn validate_chunk(prog: &VmProgram, idx: usize) -> Result<(), NativeError> {
     let chunk = &prog.chunks[idx];
@@ -163,34 +197,42 @@ fn validate_chunk(prog: &VmProgram, idx: usize) -> Result<(), NativeError> {
         )));
     }
     for (i, ty) in chunk.param_types.iter().enumerate() {
-        match ty.as_deref() {
-            Some("Int") | Some("Bool") => {}
-            None => {
-                return Err(NativeError::unsupported(format!(
-                    "chunk `{}` parameter {i} has no declared type; native subset cannot prove its type and defers to the VM",
-                    chunk.name
-                )));
-            }
-            Some(other) => {
-                return Err(NativeError::unsupported(format!(
-                    "chunk `{}` parameter {i} has type `{other}`; native subset supports Int/Bool only",
-                    chunk.name
-                )));
-            }
-        }
-    }
-    match chunk.return_type.as_deref() {
-        None | Some("Int") | Some("Bool") => {}
-        Some(other) => {
+        if tag_from_decl(ty.as_deref()).is_none() {
             return Err(NativeError::unsupported(format!(
-                "chunk `{}` returns `{other}`; native subset supports Int/Bool only",
+                "chunk `{}` parameter {i} has type `{ty:?}`; native subset supports Int/Bool/Text/Null only",
                 chunk.name
             )));
         }
     }
+    if tag_from_decl(chunk.return_type.as_deref()).is_none()
+        && chunk.return_type.is_some()
+    {
+        return Err(NativeError::unsupported(format!(
+            "chunk `{}` returns `{}`; native subset supports Int/Bool/Text/Null only",
+            chunk.name,
+            chunk.return_type.as_deref().unwrap()
+        )));
+    }
 
     let tail = inert_tail_len(&chunk.code);
     let body: &[Op] = &chunk.code[..chunk.code.len() - tail];
+
+    // Safety backstop: an over-sized chunk defers to the run backend rather than
+    // pushing codegen / JIT emission into a deep, unboxed workload.
+    if body.len() > MAX_OPS_PER_CHUNK {
+        return Err(NativeError::unsupported(format!(
+            "chunk `{}` body has {} operations (native backstop {MAX_OPS_PER_CHUNK}); defers to the complete run backend",
+            chunk.name,
+            body.len()
+        )));
+    }
+
+    // A chunk that declares a typed return but never executes an explicit
+    // `Return` falls through to the implicit Null return in the VM. The native
+    // lowering emits the matching return-type guard on the fallthrough path
+    // (see `lower_chunk`), so such chunks are accepted here instead of being
+    // deferred to run.
+
     for (pc, op) in body.iter().enumerate() {
         if !op_supported(op) {
             return Err(NativeError::unsupported(format!(
@@ -293,12 +335,32 @@ fn op_label(op: &Op) -> &'static str {
         Op::ListGet => "ListGet",
         Op::PushEnumDef { .. } => "PushEnumDef",
         Op::Throw => "Throw",
+        Op::PushModule(_) => "PushModule",
+        Op::ImportRuntimeError(_) => "ImportRuntimeError",
     }
 }
 
 // ---------------------------------------------------------------------------
 // Compiled program / evidence
 // ---------------------------------------------------------------------------
+
+/// Resolved relocation target for the standalone AOT image.
+#[derive(Clone, Debug)]
+pub enum AotRelocTarget {
+    /// Bridge trampoline ordinal, matching `bridge::symbols()` order.
+    Bridge(u8),
+    /// Internal chunk index inside the same image.
+    Chunk(u32),
+}
+
+/// A relocation record resolved against the standalone AOT image.
+#[derive(Clone, Debug)]
+pub struct AotReloc {
+    pub offset: u32,
+    pub kind: String,
+    pub addend: i64,
+    pub target: AotRelocTarget,
+}
 
 /// Per-chunk evidence that real machine code was produced.
 #[derive(Clone, Debug)]
@@ -307,6 +369,14 @@ pub struct FuncEvidence {
     pub chunk_index: usize,
     pub code_bytes: usize,
     pub relocs: usize,
+    /// Raw emitted machine code for the chunk (AOT image dump).
+    pub bytes: Vec<u8>,
+    /// Relocation records as `(offset, kind, target)` debug triples (AOT
+    /// manifest); the standalone loader resolves them at link/load time.
+    pub reloc_records: Vec<(u32, String, String)>,
+    /// Resolved relocation records for the standalone AOT image (target +
+    /// addend), consumed by the payload encoder.
+    pub relocs_full: Vec<AotReloc>,
     pub addr: usize,
 }
 
@@ -317,7 +387,20 @@ pub struct NativeProgram {
     #[allow(dead_code)]
     module: JITModule,
     main_ptr: *const u8,
+    /// Chunk index of the `main` entry (AOT payload entry point).
+    main_index: usize,
     pub evidence: Vec<FuncEvidence>,
+    /// CLI-level type error attached after execution (mirrors the tree/VM CLI
+    /// check that `main` must return Int or Null). Computed from the statically
+    /// known main return type; `None` when the main entry satisfies the CLI
+    /// contract.
+    cli_type_error: Option<String>,
+    /// Literals registered by this program at compile time, captured under the
+    /// compile lock so the AOT image bakes only this program's strings (not a
+    /// concurrent neighbor's entries from the shared global table).
+    literals: Vec<String>,
+    /// Type-guard messages registered by this program, same isolation as above.
+    messages: Vec<String>,
 }
 
 // Safety: the JIT module is only touched from the owning thread; the compiled
@@ -332,17 +415,50 @@ impl NativeProgram {
         bridge::reset_output();
         let entry: extern "C" fn() -> i64 = unsafe { std::mem::transmute(self.main_ptr) };
         let exit_code = entry();
-        let (stdout, error) = bridge::take();
+        let (stdout, mut error, mut is_type_error) = bridge::take_outcome();
+        // Attach the CLI-level main return-type check after the machine code
+        // has run (the tree/VM CLI does the same after the interpreter exits).
+        let mut cli_type_error = false;
+        if let Some(cli_err) = &self.cli_type_error {
+            error = Some(cli_err.clone());
+            is_type_error = true;
+            cli_type_error = true;
+        }
         Ok(NativeOutcome {
             exit_code: exit_code as i32,
             stdout,
             error,
+            is_type_error,
+            cli_type_error,
         })
     }
 
     /// Addresses / sizes of the compiled functions (machine-code evidence).
     pub fn evidence(&self) -> &[FuncEvidence] {
         &self.evidence
+    }
+
+    /// CLI-level main return-type TypeError attached after execution (AOT
+    /// payload packaging). `None` when `main` satisfies the Int/Null contract.
+    pub fn cli_type_error(&self) -> Option<&str> {
+        self.cli_type_error.as_deref()
+    }
+
+    /// Literals registered by this program, captured under the compile lock.
+    /// The AOT image bakes these rather than the shared global table, so the
+    /// emitted artifact contains only this program's own strings.
+    pub fn literals(&self) -> &[String] {
+        &self.literals
+    }
+
+    /// Type-guard messages registered by this program, same isolation.
+    pub fn messages(&self) -> &[String] {
+        &self.messages
+    }
+
+    /// Chunk index of the `main` entry (AOT payload entry point).
+    pub fn main_chunk_index(&self) -> usize {
+        self.main_index
     }
 }
 
@@ -352,6 +468,13 @@ pub struct NativeOutcome {
     pub exit_code: i32,
     pub stdout: String,
     pub error: Option<String>,
+    /// True when `error` is a `TypeError` (CLI exit 2), mirroring the VM.
+    pub is_type_error: bool,
+    /// True when the error is the post-execution CLI-level `main` return-type
+    /// check. The tree/VM CLI preserves stdout captured before this check; the
+    /// native CLI must do the same. Runtime guard TypeErrors keep discarding
+    /// partial output.
+    pub cli_type_error: bool,
 }
 
 /// Compile a Mynux source string once into a JIT-backed native program.
@@ -360,7 +483,42 @@ pub struct NativeOutcome {
 /// compiler first; this function only lowers the resulting proven bytecode
 /// subset. Anything outside it returns [`NativeError`] with
 /// [`ErrorKind::Unsupported`] so the upper layer can fall back to the VM.
+/// Compile for the host JIT target (in-process execution; ISA/CC follow the host).
 pub fn compile_once(src: &str) -> Result<NativeProgram, NativeError> {
+    let _compile_lock = bridge::compile_lock();
+    compile_once_impl(src, None)
+}
+
+/// Compile once for an explicit AOT artifact target (see [`compile_once_impl`]).
+/// Used by the AOT packaging path; the module is never executed in-process.
+///
+/// The append-only literal/message tables are reset *inside* the compile lock so
+/// this program's own registrations start at global index 0. The baked bridge
+/// immediates therefore match the indices in the snapshot slice, and two
+/// concurrent compilations cannot shift those indices (which would make the
+/// emitted AOT image non-reproducible).
+pub fn compile_aot_program(
+    src: &str,
+    target: AotTarget,
+) -> Result<NativeProgram, NativeError> {
+    let _compile_lock = bridge::compile_lock();
+    crate::bridge::reset_tables();
+    compile_once_impl(src, Some(target))
+}
+
+/// Compile once for an explicit AOT target. When `target` is `Some`, the
+/// Cranelift ISA and calling convention are selected by the artifact target
+/// (PE → Win64, ELF → SysV), independent of the compiling host, so the emitted
+/// chunk machine code is host-independent and reproducible.
+fn compile_once_impl(src: &str, target: Option<AotTarget>) -> Result<NativeProgram, NativeError> {
+    // The compile critical section is held by the wrapper: JIT `compile_once`
+    // locks; AOT `compile_aot_program` locks and resets the tables first. We
+    // record the table lengths on entry and snapshot only the slice our own
+    // lowering appends, so the baked AOT image contains only this program's own
+    // strings and guard messages.
+    let literals_from = bridge::literal_count();
+    let messages_from = bridge::message_count();
+
     let program = mynux_parser::parse_program(src).map_err(|errs| {
         let msg = errs
             .iter()
@@ -389,38 +547,76 @@ pub fn compile_once(src: &str) -> Result<NativeProgram, NativeError> {
 
     // The CLI entry (`main`) must return Int/Null; a Bool (or other non-Int)
     // main return is a CLI-level TypeError (exit 2) in the full run. The
-    // native subset must not turn that bare i64 into a 0/1 exit code, so it
-    // refuses such a program up front and defers to the complete tree/run
-    // backend. (Helper functions may still return Bool; only the entry main
-    // is restricted.)
-    match vm_prog.chunks[main_index].return_type.as_deref() {
-        None | Some("Int") | Some("Null") => {}
-        Some(other) => {
-            return Err(NativeError::unsupported(format!(
-                "main declares return `{other}`; native subset only allows main to return Int/Null, defers to the complete tree/run backend"
-            )));
-        }
-    }
+    // machine code still executes (its echo output is preserved), and the
+    // check is attached to the outcome after execution, mirroring the tree/VM
+    // CLI. Helper functions may still return any subset type.
+    let cli_type_error = match vm_prog.chunks[main_index].return_type.as_deref() {
+        None | Some("Int") | Some("Null") => None,
+        Some(other) => Some(format!(
+            "TypeError: main 必须返回 Int 或 Null，实际返回 {}",
+            decl_label(Some(other)).unwrap_or(other)
+        )),
+    };
 
-    let mut builder = JITBuilder::new(default_libcall_names())
-        .map_err(|e| NativeError::compile(format!("JIT builder: {e}")))?;
+    let builder = match target {
+        None => JITBuilder::new(default_libcall_names()).map_err(|e| {
+            NativeError::compile_detailed(
+                "native 后端初始化 JIT 失败；已回退完整运行后端",
+                format!("JIT builder: {e}"),
+            )
+        })?,
+        Some(t) => {
+            let isa = build_target_isa(t)?;
+            JITBuilder::with_isa(isa, default_libcall_names())
+        }
+    };
+    let mut builder = builder;
     builder.symbols(bridge::symbols());
     let mut module = JITModule::new(builder);
 
+    // Calling convention selected by the artifact target. The host JIT path
+    // (`None`) inherits the host ISA's default; AOT paths pin the target CC so
+    // the emitted chunk arg/return registers match the baked standalone stub.
+    let cc = match target {
+        Some(AotTarget::WindowsPe) => CallConv::WindowsFastcall,
+        Some(AotTarget::LinuxElf) => CallConv::SystemV,
+        None => module.isa().default_call_conv(),
+    };
+
     let mut bridge_ids = HashMap::new();
-    bridge_ids.insert(ECHO_LIT, declare_bridge(&mut module, ECHO_LIT, true)?);
-    bridge_ids.insert(ECHO_INT, declare_bridge(&mut module, ECHO_INT, true)?);
-    bridge_ids.insert(ECHO_BOOL, declare_bridge(&mut module, ECHO_BOOL, true)?);
-    bridge_ids.insert(ECHO_LINE, declare_bridge(&mut module, ECHO_LINE, false)?);
-    bridge_ids.insert(PANIC, declare_bridge(&mut module, PANIC, true)?);
+    bridge_ids.insert(ECHO_LIT, declare_bridge(&mut module, ECHO_LIT, true, cc)?);
+    bridge_ids.insert(ECHO_INT, declare_bridge(&mut module, ECHO_INT, true, cc)?);
+    bridge_ids.insert(ECHO_BOOL, declare_bridge(&mut module, ECHO_BOOL, true, cc)?);
+    bridge_ids.insert(ECHO_LINE, declare_bridge(&mut module, ECHO_LINE, false, cc)?);
+    bridge_ids.insert(PANIC, declare_bridge(&mut module, PANIC, true, cc)?);
+    bridge_ids.insert(TYPE_ERROR, declare_bridge(&mut module, TYPE_ERROR, true, cc)?);
+    bridge_ids.insert(DEPTH_ENTER, declare_bridge(&mut module, DEPTH_ENTER, false, cc)?);
+    bridge_ids.insert(DEPTH_EXIT, declare_bridge(&mut module, DEPTH_EXIT, false, cc)?);
+    bridge_ids.insert(STEP_TICK, declare_bridge(&mut module, STEP_TICK, false, cc)?);
+    // JIT-only fast path: inline per-block decrement of the thread-local step
+    // counter pointer (avoids an FFI call on every loop block). AOT keeps its
+    // verified standalone STEP_TICK bridge stub.
+    let jit_steps_addr_id: Option<FuncId> = if target.is_none() {
+        Some(declare_bridge(&mut module, "nx_steps_addr", false, cc)?)
+    } else {
+        None
+    };
+    let jit_depth_addr_id: Option<FuncId> = if target.is_none() {
+        Some(declare_bridge(&mut module, "nx_depth_addr", false, cc)?)
+    } else {
+        None
+    };
 
     // Declare every chunk so calls resolve in either order.
     let mut func_ids: HashMap<usize, FuncId> = HashMap::new();
     for idx in 0..vm_prog.chunks.len() {
-        let sig = chunk_signature(&module, &vm_prog.chunks[idx]);
+        let sig = chunk_signature(&module, &vm_prog.chunks[idx], cc);
         let id = module
             .declare_function(&chunk_symbol(idx), Linkage::Local, &sig)
-            .map_err(|e| NativeError::compile(e.to_string()))?;
+            .map_err(|e| NativeError::compile_detailed(
+                "native 后端登记函数失败；已回退完整运行后端",
+                format!("declare_function: {e}"),
+            ))?;
         func_ids.insert(idx, id);
     }
 
@@ -432,15 +628,21 @@ pub fn compile_once(src: &str) -> Result<NativeProgram, NativeError> {
             &vm_prog,
             idx,
             id,
+            cc,
             &func_ids,
             &bridge_ids,
+            jit_steps_addr_id,
+            jit_depth_addr_id,
             &mut evidence,
         )?;
     }
 
     module
         .finalize_definitions()
-        .map_err(|e| NativeError::compile(format!("finalize: {e}")))?;
+        .map_err(|e| NativeError::compile_detailed(
+            "native 后端在链接阶段失败；已回退完整运行后端",
+            format!("finalize: {e}"),
+        ))?;
 
     let main_id = func_ids[&main_index];
     let main_ptr = module.get_finalized_function(main_id);
@@ -451,10 +653,20 @@ pub fn compile_once(src: &str) -> Result<NativeProgram, NativeError> {
             .addr();
     }
 
+    // Snapshot only the slice this own lowering registered, while still
+    // holding the compile lock. The AOT image then contains this program's own
+    // strings and guard messages, independent of any concurrent compilation.
+    let literals = bridge::snapshot_literals_from(literals_from);
+    let messages = bridge::snapshot_messages_from(messages_from);
+
     Ok(NativeProgram {
         module,
         main_ptr,
+        main_index,
         evidence,
+        cli_type_error,
+        literals,
+        messages,
     })
 }
 
@@ -462,23 +674,125 @@ fn chunk_symbol(idx: usize) -> String {
     format!("mynux_chunk_{idx}")
 }
 
+/// Bridge trampoline ordinal in the order emitted by `bridge::symbols()`.
+/// The standalone stub exposes the same 9 slots in this order.
+fn bridge_ordinal(name: &str) -> u8 {
+    match name {
+        ECHO_LIT => 0,
+        ECHO_INT => 1,
+        ECHO_BOOL => 2,
+        ECHO_LINE => 3,
+        PANIC => 4,
+        TYPE_ERROR => 5,
+        DEPTH_ENTER => 6,
+        DEPTH_EXIT => 7,
+        STEP_TICK => 8,
+        _ => 255,
+    }
+}
+
+/// Resolve one assembled relocation against our own bridge/chunk FuncIds.
+///
+/// `UserExternalNameRef` is an index into the compiled `Function`'s
+/// `params.user_named_funcs()` table; cranelift 0.139.1 exposes no public
+/// field on the ref itself. Module-declared functions are stored there as
+/// `UserExternalName { namespace: 0, index: func_id }` (see
+/// `cranelift-module-0.139.1/src/module.rs` `From<FuncId>`), so the owning
+/// function is passed in to look the name back up.
+fn resolve_reloc(
+    reloc: &cranelift_codegen::MachReloc,
+    func: &cranelift_codegen::ir::Function,
+    bridge_ids: &HashMap<&'static str, FuncId>,
+    func_ids: &HashMap<usize, FuncId>,
+    jit_steps_addr_id: Option<FuncId>,
+    jit_depth_addr_id: Option<FuncId>,
+) -> Result<AotReloc, NativeError> {
+    let target = match &reloc.target {
+        RelocTarget::ExternalName(ExternalName::User(u)) => {
+            let name = &func.params.user_named_funcs()[*u];
+            if name.namespace != 0 {
+                return Err(NativeError::compile_detailed(
+                    "AOT 重定位目标命名空间不是模块 FuncId",
+                    format!(
+                        "namespace {} index {} reloc {:?}",
+                        name.namespace, name.index, reloc.target
+                    ),
+                ));
+            }
+            let fid = FuncId::from_u32(name.index);
+            let bridge_name = bridge_ids.iter().find(|(_, f)| **f == fid).map(|(n, _)| *n);
+            if let Some(name) = bridge_name {
+                AotRelocTarget::Bridge(bridge_ordinal(name))
+            } else if jit_steps_addr_id == Some(fid) || jit_depth_addr_id == Some(fid) {
+                // JIT-only `nx_steps_addr` appears only when building in-process
+                // (never emitted in AOT mode); evidence metadata is unused by AOT.
+                AotRelocTarget::Bridge(0)
+            } else if let Some(&chunk) = func_ids.iter().find(|(_, f)| **f == fid).map(|(c, _)| c) {
+                AotRelocTarget::Chunk(chunk as u32)
+            } else {
+                return Err(NativeError::compile_detailed(
+                    "AOT 重定位目标无法解析",
+                    format!("funcid {} reloc {:?}", fid.as_u32(), reloc.target),
+                ));
+            }
+        }
+        other => {
+            return Err(NativeError::compile_detailed(
+                "AOT 不支持的重定位目标",
+                format!("{other:?}"),
+            ));
+        }
+    };
+    Ok(AotReloc {
+        offset: reloc.offset,
+        kind: format!("{:?}", reloc.kind),
+        addend: reloc.addend,
+        target,
+    })
+}
+
+/// Build the Cranelift ISA for an explicit AOT target. The triple OS picks the
+/// target calling convention; feature flags are kept at the portable baseline so
+/// the same target produces reproducible bytes on every build host.
+fn build_target_isa(target: AotTarget) -> Result<OwnedTargetIsa, NativeError> {
+    let triple = match target {
+        AotTarget::WindowsPe => "x86_64-pc-windows-msvc".parse::<Triple>(),
+        AotTarget::LinuxElf => "x86_64-unknown-linux-gnu".parse::<Triple>(),
+    }
+    .map_err(|e| NativeError::compile_detailed("target triple parse", format!("{e}")))?;
+    let mut fb = settings::builder();
+    fb.set("use_colocated_libcalls", "false").unwrap();
+    fb.set("is_pic", "true").unwrap();
+    let isa = isa_lookup(triple)
+        .map_err(|e| NativeError::compile_detailed("ISA lookup", format!("{e:?}")))?
+        .finish(settings::Flags::new(fb))
+        .map_err(|e| NativeError::compile_detailed("ISA finish", format!("{e:?}")))?;
+    Ok(isa)
+}
+
 fn declare_bridge(
     module: &mut JITModule,
     name: &str,
     has_param: bool,
+    cc: CallConv,
 ) -> Result<FuncId, NativeError> {
     let mut sig = module.make_signature();
+    sig.call_conv = cc;
     if has_param {
         sig.params.push(AbiParam::new(types::I64));
     }
     sig.returns.push(AbiParam::new(types::I64));
     module
         .declare_function(name, Linkage::Import, &sig)
-        .map_err(|e| NativeError::compile(e.to_string()))
+        .map_err(|e| NativeError::compile_detailed(
+            "native 后端登记桥接函数失败；已回退完整运行后端",
+            format!("declare bridge {name}: {e}"),
+        ))
 }
 
-fn chunk_signature(module: &JITModule, chunk: &Chunk) -> Signature {
+fn chunk_signature(module: &JITModule, chunk: &Chunk, cc: CallConv) -> Signature {
     let mut sig = module.make_signature();
+    sig.call_conv = cc;
     for _ in 0..chunk.param_count {
         sig.params.push(AbiParam::new(types::I64));
     }
@@ -504,8 +818,12 @@ struct FxCx<'a> {
     func_ids: &'a HashMap<usize, FuncId>,
     bridge_ids: &'a HashMap<&'static str, FuncId>,
     module: &'a mut JITModule,
+    jit_steps_addr_id: Option<FuncId>,
+    steps_ptr_var: Option<Variable>,
+    depth_ptr_var: Option<Variable>,
     /// True only when the current basic block got a terminator (branch/return).
     terminated: bool,
+    cur_pc: usize,
     /// Which bytecode PCs have already been lowered into a block.
     visited: Vec<bool>,
     /// First PC belonging to the trailing inert `[PushNull, Return]` stub.
@@ -522,12 +840,15 @@ fn lower_chunk(
     prog: &VmProgram,
     idx: usize,
     id: FuncId,
+    cc: CallConv,
     func_ids: &HashMap<usize, FuncId>,
     bridge_ids: &HashMap<&'static str, FuncId>,
+    jit_steps_addr_id: Option<FuncId>,
+    jit_depth_addr_id: Option<FuncId>,
     evidence: &mut Vec<FuncEvidence>,
 ) -> Result<(), NativeError> {
     let chunk = &prog.chunks[idx];
-    let sig = chunk_signature(module, chunk);
+    let sig = chunk_signature(module, chunk, cc);
     let config = module.target_config();
     let mut ctx = module.make_context();
     ctx.func = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
@@ -548,7 +869,10 @@ fn lower_chunk(
 
         module
             .define_function(id, &mut ctx)
-            .map_err(|e| NativeError::compile(format!("define inert chunk {idx}: {e}")))?;
+            .map_err(|e| NativeError::compile_detailed(
+                format!("native 后端编译空 chunk `{idx}` 失败；已回退完整运行后端"),
+                format!("define inert chunk {idx}: {e}"),
+            ))?;
         let (code_bytes, relocs) = match ctx.compiled_code() {
             Some(code) => (code.buffer.data().len(), code.buffer.relocs().len()),
             None => (0, 0),
@@ -558,6 +882,9 @@ fn lower_chunk(
             chunk_index: idx,
             code_bytes,
             relocs,
+            bytes: Vec::new(),
+            reloc_records: Vec::new(),
+            relocs_full: Vec::new(),
             addr: 0,
         });
         return Ok(());
@@ -566,10 +893,14 @@ fn lower_chunk(
     let mut fbc = FunctionBuilderContext::new();
     let mut bcx = FunctionBuilder::new(&mut ctx.func, &mut fbc);
 
-    // Pre-create a block for the entry and every branch target.
+    // The entry block only carries the function parameters; PC 0 owns a
+    // dedicated regular block. A loop whose header is the first statement
+    // jumps back to PC 0, and a branch may not target the entry block (it
+    // already owns the parameters), so the body must live outside it.
     let mut block_map: HashMap<usize, Block> = HashMap::new();
     let entry = bcx.create_block();
-    block_map.insert(0usize, entry);
+    let body0 = bcx.create_block();
+    block_map.insert(0usize, body0);
     for op in &chunk.code {
         let targets: &[usize] = match op {
             Op::Jump(t) | Op::JumpIfFalse(t) => std::slice::from_ref(t),
@@ -605,6 +936,29 @@ fn lower_chunk(
         }
     }
 
+    // For JIT: fetch the thread-local step-counter pointer once in entry and
+    // store it in an SSA variable so every loop block updates it inline.
+    let steps_ptr_var = jit_steps_addr_id.map(|fid| {
+        let fref = module.declare_func_in_func(fid, &mut bcx.func);
+        let call = bcx.ins().call(fref, &[]);
+        let ptr = bcx.inst_results(call)[0];
+        let v = bcx.declare_var(types::I64);
+        bcx.def_var(v, ptr);
+        v
+    });
+
+    let depth_ptr_var = jit_depth_addr_id.map(|fid| {
+        let fref = module.declare_func_in_func(fid, &mut bcx.func);
+        let call = bcx.ins().call(fref, &[]);
+        let ptr = bcx.inst_results(call)[0];
+        let v = bcx.declare_var(types::I64);
+        bcx.def_var(v, ptr);
+        v
+    });
+
+    // Entry hand-off to the dedicated body block; entry keeps only parameters.
+    bcx.ins().jump(body0, &[]);
+
     {
         let boundary: std::collections::HashSet<usize> =
             block_map.keys().copied().filter(|&k| k != 0).collect();
@@ -617,7 +971,11 @@ fn lower_chunk(
             func_ids,
             bridge_ids,
             module,
+            jit_steps_addr_id,
+            steps_ptr_var,
+            depth_ptr_var,
             terminated: false,
+            cur_pc: 0,
             visited: vec![false; chunk.code.len()],
             inert_from,
             boundary,
@@ -634,26 +992,52 @@ fn lower_chunk(
         fx.bcx.finalize(config);
 
         if let Err(errs) = cranelift_codegen::verify_function(&ctx.func, module.isa()) {
-            return Err(NativeError::compile(format!(
-                "verifier chunk {idx} (`{}`): {errs:?}",
-                chunk.name
-            )));
+            return Err(NativeError::compile_detailed(
+                format!("native 后端代码校验失败（chunk `{}`）；已回退完整运行后端", chunk.name),
+                format!("verifier chunk {idx}: {errs:?}"),
+            ));
         }
     }
 
     module
         .define_function(id, &mut ctx)
-        .map_err(|e| NativeError::compile(format!("define chunk {idx} (`{}`): {e}", chunk.name)))?;
+        .map_err(|e| NativeError::compile_detailed(
+            format!("native 后端编译 chunk `{}` 失败；已回退完整运行后端", chunk.name),
+            format!("define chunk {idx}: {e}"),
+        ))?;
 
-    let (code_bytes, relocs) = match ctx.compiled_code() {
-        Some(code) => (code.buffer.data().len(), code.buffer.relocs().len()),
-        None => (0, 0),
+    let (bytes, reloc_records, relocs_full) = match ctx.compiled_code() {
+        Some(code) => {
+            let rel = code
+                .buffer
+                .relocs()
+                .iter()
+                .map(|r| {
+                    (
+                        r.offset,
+                        format!("{:?}", r.kind),
+                        format!("{:?}", r.target),
+                    )
+                })
+                .collect();
+            let full = code
+                .buffer
+                .relocs()
+                .iter()
+                .map(|r| resolve_reloc(r, &ctx.func, bridge_ids, func_ids, jit_steps_addr_id, jit_depth_addr_id))
+                .collect::<Result<Vec<_>, _>>()?;
+            (code.buffer.data().to_vec(), rel, full)
+        }
+        None => (Vec::new(), Vec::new(), Vec::new()),
     };
     evidence.push(FuncEvidence {
         name: chunk.name.clone(),
         chunk_index: idx,
-        code_bytes,
-        relocs,
+        code_bytes: bytes.len(),
+        relocs: reloc_records.len(),
+        bytes,
+        reloc_records,
+        relocs_full,
         addr: 0,
     });
 
@@ -670,6 +1054,54 @@ impl<'a> FxCx<'a> {
         let fref = self.bridge_ref(name);
         let call = self.bcx.ins().call(fref, args);
         Ok(self.bcx.inst_results(call)[0])
+    }
+
+    /// Consume one unit of the shared step budget at a basic-block entry. On
+    /// exhaustion, record the dead-loop fault (panic code 4) and return a
+    /// neutral zero directly from the chunk, mirroring the VM's 10-million-step
+    /// ceiling. The budget is counted per block entry, which is ≤ the VM's
+    /// opcode count, so a program the VM finishes under its ceiling cannot be
+    /// refused here first.
+    fn tick_budget(&mut self) -> Result<(), NativeError> {
+        let ok_blk = self.bcx.create_block();
+        let over_blk = self.bcx.create_block();
+        let continue_blk = self.bcx.create_block();
+
+        if let (Some(vptr), Some(_)) = (self.steps_ptr_var, self.jit_steps_addr_id) {
+            // Inline counter update: remaining <= 1 means budget is exhausted on
+            // this tick (mirrors nx_step_tick: decrements to 0 and returns -1).
+            let ptr = self.bcx.use_var(vptr);
+            let mem = MemFlagsData::trusted();
+            let b = self.bcx.ins().load(types::I64, mem, ptr, 0);
+            let one = self.bcx.ins().iconst(types::I64, 1);
+            let exhausted = self.bcx.ins().icmp(IntCC::UnsignedLessThanOrEqual, b, one);
+            self.bcx.ins().brif(exhausted, over_blk, &[], continue_blk, &[]);
+
+            self.bcx.switch_to_block(continue_blk);
+            let next = self.bcx.ins().isub(b, one);
+            self.bcx.ins().store(mem, next, ptr, 0);
+            self.bcx.ins().jump(ok_blk, &[]);
+        } else {
+            let remaining = self.call_bridge(STEP_TICK, &[])?;
+            let zero = self.bcx.ins().iconst(types::I64, 0);
+            let over = self.bcx.ins().icmp(IntCC::NotEqual, remaining, zero);
+            self.bcx.ins().brif(over, over_blk, &[], ok_blk, &[]);
+        }
+
+        self.bcx.switch_to_block(over_blk);
+        // Store zero budget so repeated ticks keep reporting the fault.
+        if let Some(vptr) = self.steps_ptr_var {
+            let ptr = self.bcx.use_var(vptr);
+            let zero = self.bcx.ins().iconst(types::I64, 0);
+            self.bcx.ins().store(MemFlagsData::trusted(), zero, ptr, 0);
+        }
+        let code4 = self.bcx.ins().iconst(types::I64, 4);
+        let _ = self.call_bridge(PANIC, &[code4])?;
+        let ret0 = self.bcx.ins().iconst(types::I64, 0);
+        self.bcx.ins().return_(&[ret0]);
+
+        self.bcx.switch_to_block(ok_blk);
+        Ok(())
     }
 
     fn local_var(&mut self, slot: u16) -> Variable {
@@ -734,6 +1166,9 @@ impl<'a> FxCx<'a> {
         match a.tag {
             Tag::Text => Err(NativeError::unsupported(format!(
                 "{what}: Text equality is not supported; opaque handles must not be compared"
+            ))),
+            Tag::Null => Err(NativeError::unsupported(format!(
+                "{what}: Null has no ordered/equality comparison in the native subset"
             ))),
             Tag::Bool => {
                 if ordered {
@@ -805,6 +1240,7 @@ impl<'a> FxCx<'a> {
             self.bcx.switch_to_block(entry_block);
             self.stack.clear();
             self.terminated = false;
+            self.tick_budget()?;
 
             let mut pc = start;
             while pc < code.len() {
@@ -813,6 +1249,7 @@ impl<'a> FxCx<'a> {
                 }
                 self.visited[pc] = true;
                 let op = &code[pc];
+                self.cur_pc = pc;
                 self.lower_op(prog, idx, pc, op)?;
                 if self.terminated {
                     // Current basic block ended; pick the next entry. Leave the
@@ -886,6 +1323,13 @@ impl<'a> FxCx<'a> {
                 let var = self.local_var(*slot);
                 self.bcx.def_var(var, e.val);
             }
+            Op::Pop => {
+                // Discard the top-of-stack value. The subset has no heap
+                // allocation / GC root to release, and dropping the SSA value
+                // has no observable side effect; the producing call already
+                // ran, so order is preserved.
+                let _ = self.pop()?;
+            }
             Op::Neg => {
                 let a = self.pop_typed(Tag::Int, "Neg")?;
                 let v = self.bcx.ins().ineg(a);
@@ -931,10 +1375,26 @@ impl<'a> FxCx<'a> {
                 self.terminated = true;
             }
             Op::JumpIfFalse(target) => {
-                let cond = self.pop_typed(Tag::Bool, "JumpIfFalse condition")?;
+                let cond = self.pop()?;
+                if cond.tag != Tag::Bool {
+                    let body = format!(
+                        "条件必须是 Bool，实际为 {}",
+                        cond.tag.label()
+                    );
+                    let err_blk = self.bcx.create_block();
+                    self.bcx.ins().jump(err_blk, &[]);
+                    self.bcx.switch_to_block(err_blk);
+                    let msg_idx = bridge::register_message(&format!("TypeError: {body}"));
+                    let idx_v = self.bcx.ins().iconst(types::I64, msg_idx);
+                    let _ = self.call_bridge(TYPE_ERROR, &[idx_v])?;
+                    let zero = self.bcx.ins().iconst(types::I64, 0);
+                    self.bcx.ins().return_(&[zero]);
+                    self.terminated = true;
+                    return Ok(());
+                }
                 let then = self.fallthrough_block(pc);
                 let else_b = self.block_for(*target);
-                self.bcx.ins().brif(cond, then, &[], else_b, &[]);
+                self.bcx.ins().brif(cond.val, then, &[], else_b, &[]);
                 self.terminated = true;
             }
             Op::CmpBranch(cmp, target) => {
@@ -948,14 +1408,31 @@ impl<'a> FxCx<'a> {
                 self.terminated = true;
             }
             Op::CheckBool => {
-                let e = self.pop_typed(Tag::Bool, "CheckBool")?;
-                self.push(e, Tag::Bool);
+                let e = self.pop()?;
+                if e.tag != Tag::Bool {
+                    let body = format!(
+                        "逻辑操作数必须是 Bool，实际为 {}",
+                        e.tag.label()
+                    );
+                    let err_blk = self.bcx.create_block();
+                    self.bcx.ins().jump(err_blk, &[]);
+                    self.bcx.switch_to_block(err_blk);
+                    let msg_idx = bridge::register_message(&format!("TypeError: {body}"));
+                    let idx_v = self.bcx.ins().iconst(types::I64, msg_idx);
+                    let _ = self.call_bridge(TYPE_ERROR, &[idx_v])?;
+                    let zero = self.bcx.ins().iconst(types::I64, 0);
+                    self.bcx.ins().return_(&[zero]);
+                    self.terminated = true;
+                    return Ok(());
+                }
+                self.push(e.val, Tag::Bool);
             }
             Op::Call(callee, argc) => {
                 let callee_chunk = prog.chunks.get(*callee).ok_or_else(|| {
                     NativeError::compile(format!("call to unknown chunk {callee}"))
                 })?;
-                let mut args: Vec<Value> = Vec::with_capacity(*argc as usize);
+                let mut arg_entries: Vec<(Value, Tag, Tag)> =
+                    Vec::with_capacity(*argc as usize);
                 for i in (0..*argc as usize).rev() {
                     let e = self.pop()?;
                     let want = callee_chunk.param_types.get(i).and_then(|t| t.as_deref());
@@ -965,27 +1442,40 @@ impl<'a> FxCx<'a> {
                             callee_chunk.name
                         ))
                     })?;
-                    if e.tag != want_tag {
-                        return Err(NativeError::unsupported(format!(
-                            "call `{}`: argument {i} is {} but declared {}; no coercion in native subset",
-                            callee_chunk.name,
-                            e.tag.label(),
-                            want_tag.label()
-                        )));
-                    }
-                    args.push(e.val);
+                    arg_entries.push((e.val, e.tag, want_tag));
                 }
-                args.reverse();
+                arg_entries.reverse();
+                // Static first mismatch: emit the parameter type guard as a real
+                // machine-code path instead of deferring to the VM. The native
+                // subset performs no Text->Int/Bool coercion.
+                if let Some((_, actual, want)) =
+                    arg_entries.iter().find(|(_, actual, want)| actual != want)
+                {
+                    let body = format!(
+                        "参数类型不匹配：需要 {}，实际为 {}",
+                        want.label(),
+                        actual.label()
+                    );
+                    let err_blk = self.bcx.create_block();
+                    self.bcx.ins().jump(err_blk, &[]);
+                    self.bcx.switch_to_block(err_blk);
+                    let msg_idx = bridge::register_message(&format!("TypeError: {body}"));
+                    let idx_v = self.bcx.ins().iconst(types::I64, msg_idx);
+                    let _ = self.call_bridge(TYPE_ERROR, &[idx_v])?;
+                    let zero = self.bcx.ins().iconst(types::I64, 0);
+                    self.bcx.ins().return_(&[zero]);
+                    self.terminated = true;
+                    // The remainder of this chunk is unreachable at runtime; mark
+                    // it visited so the block worklist does not re-enter the dead
+                    // statements and underflow the model stack.
+                    for v in self.visited.iter_mut().skip(pc + 1) {
+                        *v = true;
+                    }
+                    return Ok(());
+                }
+                let args: Vec<Value> = arg_entries.iter().map(|(v, _, _)| *v).collect();
                 let ret_tag = match tag_from_decl(callee_chunk.return_type.as_deref()) {
-                    Some(Tag::Int) | Some(Tag::Bool) => {
-                        tag_from_decl(callee_chunk.return_type.as_deref()).unwrap()
-                    }
-                    Some(Tag::Text) => {
-                        return Err(NativeError::unsupported(format!(
-                            "call `{}` returns Text; native subset has no tagged Text ABI",
-                            callee_chunk.name
-                        )))
-                    }
+                    Some(t) => t,
                     None => {
                         return Err(NativeError::unsupported(format!(
                             "call `{}`: return type is unproven ({:?}); defers to the VM",
@@ -997,39 +1487,124 @@ impl<'a> FxCx<'a> {
                     let id = self.func_ids[callee];
                     self.module.declare_func_in_func(id, &mut self.bcx.func)
                 };
+                // Shared 512 call-depth guard at the call edge (mirrors the VM
+                // contract). On overflow we record the depth error and push a
+                // neutral zero instead of entering the callee, so a runaway
+                // recursion never reaches the machine stack.
+                let zero = self.bcx.ins().iconst(types::I64, 0);
+                let over = if let Some(dv) = self.depth_ptr_var {
+                    let ptr = self.bcx.use_var(dv);
+                    let mem = MemFlagsData::trusted();
+                    let cur = self.bcx.ins().load(types::I64, mem, ptr, 0);
+                    let one = self.bcx.ins().iconst(types::I64, 1);
+                    let next = self.bcx.ins().iadd(cur, one);
+                    self.bcx.ins().store(mem, next, ptr, 0);
+                    let lim = self.bcx.ins().iconst(types::I64, 512);
+                    self.bcx.ins().icmp(IntCC::UnsignedGreaterThan, next, lim)
+                } else {
+                    let enter = self.call_bridge(DEPTH_ENTER, &[])?;
+                    self.bcx.ins().icmp(IntCC::NotEqual, enter, zero)
+                };
+
+                let ok_blk = self.bcx.create_block();
+                let over_blk = self.bcx.create_block();
+                let merge_blk = self.bcx.create_block();
+                // The argument values are defined in the parent block and reused
+                // in the guard's ok block, matching the division guard's
+                // descendant-block value reuse convention.
+                self.bcx.ins().brif(over, over_blk, &[], ok_blk, &[]);
+
+                self.bcx.switch_to_block(ok_blk);
                 let call = self.bcx.ins().call(fref, &args);
                 let v = self.bcx.inst_results(call)[0];
-                self.push(v, ret_tag);
+                if let Some(dv) = self.depth_ptr_var {
+                    let ptr = self.bcx.use_var(dv);
+                    let mem = MemFlagsData::trusted();
+                    let cur = self.bcx.ins().load(types::I64, mem, ptr, 0);
+                    let one = self.bcx.ins().iconst(types::I64, 1);
+                    let dec = self.bcx.ins().isub(cur, one);
+                    self.bcx.ins().store(mem, dec, ptr, 0);
+                } else {
+                    let _ = self.call_bridge(DEPTH_EXIT, &[])?;
+                }
+                self.bcx.ins().jump(merge_blk, &[BlockArg::Value(v)]);
+
+                self.bcx.switch_to_block(over_blk);
+                if let Some(dv) = self.depth_ptr_var {
+                    let ptr = self.bcx.use_var(dv);
+                    let mem = MemFlagsData::trusted();
+                    let cur = self.bcx.ins().load(types::I64, mem, ptr, 0);
+                    let one = self.bcx.ins().iconst(types::I64, 1);
+                    let back = self.bcx.ins().isub(cur, one);
+                    self.bcx.ins().store(mem, back, ptr, 0);
+                }
+                let code3 = self.bcx.ins().iconst(types::I64, 3);
+                let _ = self.call_bridge(PANIC, &[code3])?;
+                self.bcx.ins().jump(merge_blk, &[BlockArg::Value(zero)]);
+
+                self.bcx.switch_to_block(merge_blk);
+                let merged = self.bcx.append_block_param(merge_blk, types::I64);
+                self.push(merged, ret_tag);
             }
             Op::Return => {
                 let e = self.pop()?;
-                // The trailing inert `[PushNull, Return]` stub carries no
-                // observable behavior; its null-derived zero must not be
-                // checked against the chunk's declared return type.
-                if pc < self.inert_from {
-                    let decl = tag_from_decl(prog.chunks[idx].return_type.as_deref());
-                    match decl {
-                        Some(want) => {
-                            if e.tag != want {
-                                return Err(NativeError::unsupported(format!(
-                                    "chunk `{}` returns {} but declared {}; defers to the VM",
-                                    prog.chunks[idx].name,
-                                    e.tag.label(),
-                                    want.label()
-                                )));
-                            }
-                        }
+                let decl = tag_from_decl(prog.chunks[idx].return_type.as_deref());
+                let in_stub = pc >= self.inert_from;
+                if !in_stub {
+                    let mismatch = match decl {
+                        Some(want) => e.tag != want,
                         // No declared annotation: conservative subset only accepts an
                         // i64 result; anything else would be an unproven tag.
-                        None if e.tag != Tag::Int => {
+                        None => e.tag != Tag::Int,
+                    };
+                    if mismatch {
+                        if decl.is_none() {
                             return Err(NativeError::unsupported(format!(
                                 "chunk `{}` returns an unproven {} value; defers to the VM",
                                 prog.chunks[idx].name,
                                 e.tag.label()
                             )));
                         }
-                        None => {}
+                        let want_label = decl.map(|t| t.label()).unwrap_or("Int");
+                        let body = format!(
+                            "函数 '{}' 声明返回 {}：需要 {}，实际为 {}",
+                            prog.chunks[idx].name,
+                            want_label,
+                            want_label,
+                            e.tag.label()
+                        );
+                        // Emit the return-type guard as a real machine-code path:
+                        // record the TypeError and return a neutral zero.
+                        let err_blk = self.bcx.create_block();
+                        self.bcx.ins().jump(err_blk, &[]);
+                        self.bcx.switch_to_block(err_blk);
+                        let msg_idx = bridge::register_message(&format!("TypeError: {body}"));
+                        let idx_v = self.bcx.ins().iconst(types::I64, msg_idx);
+                        let _ = self.call_bridge(TYPE_ERROR, &[idx_v])?;
+                        let zero = self.bcx.ins().iconst(types::I64, 0);
+                        self.bcx.ins().return_(&[zero]);
+                        self.terminated = true;
+                        return Ok(());
                     }
+                } else if let Some(want) = decl {
+                    // The trailing inert `[PushNull, Return]` stub is the VM's
+                    // implicit Null return. A chunk that declared a typed return
+                    // but has no explicit `return` reaches this stub: the
+                    // Null-vs-declared-type guard fires here on the machine-code
+                    // path.
+                    let body = format!(
+                        "函数 '{}' 声明返回 {}：需要 {}，实际为 Null",
+                        prog.chunks[idx].name,
+                        want.label(),
+                        want.label()
+                    );
+                    let msg_idx = bridge::register_message(&format!("TypeError: {body}"));
+                    let idx_v = self.bcx.ins().iconst(types::I64, msg_idx);
+                    let _ = self.call_bridge(TYPE_ERROR, &[idx_v])?;
+                    let zero = self.bcx.ins().iconst(types::I64, 0);
+                    self.bcx.ins().return_(&[zero]);
+                    self.terminated = true;
+                    return Ok(());
                 }
                 self.bcx.ins().return_(&[e.val]);
                 self.terminated = true;
@@ -1051,6 +1626,11 @@ impl<'a> FxCx<'a> {
                         }
                         Tag::Int => {
                             let _ = self.call_bridge(ECHO_INT, &[e.val])?;
+                        }
+                        Tag::Null => {
+                            return Err(NativeError::unsupported(
+                                "echoing a Null value is not in the native subset",
+                            ));
                         }
                     }
                 }

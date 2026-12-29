@@ -1,0 +1,10 @@
+# Wave-3 泛型负例：类型实参个数不符（check 诊断，rc=2）。
+# id 声明 1 个类型参数 T，调用处给出 2 个类型实参 <Int, Float>。
+function id<T> x:T returns:T {
+    return x
+}
+
+function main {
+    let r id<Int, Float>(1)
+    echo $r
+}

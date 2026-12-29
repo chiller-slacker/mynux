@@ -1,0 +1,11 @@
+err-variant: TypeError: net.accept 需要 Listener 句柄，实际为 Stream
+err-localport-variant: TypeError: net.local_port 需要 Listener 句柄，实际为 Stream
+sent: 4
+recv: ping
+err-maxbytes-type: TypeError: net.recv max_bytes 需要 Int，实际为 Text
+sent2: 4
+recv2: pong
+err-port: 端口 70000 超出范围（0..=65535）
+err-bad-handle: 网络句柄 9999 不存在或已关闭
+err-timeout: 超时时间不能为负数: -1
+err-port-type: TypeError: net.connect 端口 需要 Int，实际为 Text

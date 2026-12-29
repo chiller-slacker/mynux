@@ -31,6 +31,7 @@ pub enum Value {
     Native(Rc<NativeValue>),
     Module(Rc<ModuleValue>),
     ProcessResult(Rc<ProcessResultValue>),
+    Future(Rc<FutureHandle>),
     Job(Rc<RefCell<JobState>>),
     Error(Rc<ErrorValue>),
     EnumDef(Rc<EnumDefValue>),
@@ -56,13 +57,18 @@ pub struct ClassValue {
 pub struct EnumDefValue {
     pub name: String,
     pub variants: Vec<String>,
+    /// Payload parameter names aligned with `variants`; empty per no-payload
+    /// variant.
+    pub params: Vec<Vec<String>>,
 }
 
-/// A concrete enum value: one variant of a named enum.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A concrete enum value: one variant of a named enum, carrying positionally
+/// evaluated associated values.
+#[derive(Clone, Debug)]
 pub struct EnumValue {
     pub enum_name: String,
     pub variant: String,
+    pub payload: Vec<Value>,
 }
 
 #[derive(Clone)]
@@ -94,6 +100,16 @@ pub struct ProcessResultValue {
     pub code: i64,
     pub stdout: String,
     pub stderr: String,
+}
+
+/// A Future / task handle produced by calling an `async function`.
+///
+/// The handle only carries the async task id; the task's result payload lives
+/// in [`crate::async_runtime::AsyncRuntime`] and is already covered by the GC
+/// root set.  The handle itself has no managed edge to trace.
+#[derive(Clone, Debug)]
+pub struct FutureHandle {
+    pub task: u64,
 }
 
 pub struct ErrorValue {
@@ -208,6 +224,7 @@ impl Value {
             Value::Native(_) => "NativeFunction",
             Value::Module(_) => "Module",
             Value::ProcessResult(_) => "ProcessResult",
+            Value::Future(_) => "Future",
             Value::Job(_) => "Job",
             Value::Error(_) => "Error",
             Value::EnumDef(_) => "EnumDef",
@@ -234,6 +251,7 @@ impl Value {
                 quote_repr(&r.stdout),
                 quote_repr(&r.stderr)
             ),
+            Value::Future(h) => format!("<future #{}>", h.task),
             Value::Job(j) => {
                 let mut j = j.borrow_mut();
                 j.poll();
@@ -248,7 +266,14 @@ impl Value {
                 e.code
             ),
             Value::EnumDef(d) => format!("<enum {}>", d.name),
-            Value::Enum(e) => format!("{}.{}", e.enum_name, e.variant),
+            Value::Enum(e) => {
+                if e.payload.is_empty() {
+                    format!("{}.{}", e.enum_name, e.variant)
+                } else {
+                    let parts: Vec<String> = e.payload.iter().map(|v| v.repr()).collect();
+                    format!("{}.{}({})", e.enum_name, e.variant, parts.join(", "))
+                }
+            }
         }
     }
 
@@ -341,6 +366,7 @@ impl Value {
             Value::List(_) | Value::Map(_) => {
                 Err("列表/映射不能直接作为外部命令参数，请使用 ...$list 展开".into())
             }
+            Value::Future(_) => Err("Future 不能直接作为外部命令参数，请先 await 取结果".into()),
             other => Ok(other.display_plain()),
         }
     }
@@ -378,7 +404,11 @@ fn quote_repr(s: &str) -> String {
 }
 
 /// True when `c` is `expected` itself or inherits from it (ancestor walk).
+///
+/// The walk is bounded by the same 128-level cap as the runtime chain walk so
+/// a malformed cycle cannot loop forever here.
 fn class_matches(mut cur: &Rc<ClassValue>, expected: &str) -> bool {
+    let mut depth = 0usize;
     loop {
         if cur.def.name == expected {
             return true;
@@ -386,6 +416,10 @@ fn class_matches(mut cur: &Rc<ClassValue>, expected: &str) -> bool {
         match &cur.parent {
             Some(parent) => cur = parent,
             None => return false,
+        }
+        depth += 1;
+        if depth > 128 {
+            return false;
         }
     }
 }
@@ -544,9 +578,25 @@ fn value_eq_inner(a: &Value, b: &Value) -> Result<bool, RuntimeError> {
         (Value::Native(x), Value::Native(y)) => Rc::ptr_eq(x, y),
         (Value::Module(x), Value::Module(y)) => Rc::ptr_eq(x, y),
         (Value::ProcessResult(_), Value::ProcessResult(_)) => false,
+        (Value::Future(x), Value::Future(y)) => Rc::ptr_eq(x, y),
         (Value::Job(x), Value::Job(y)) => Rc::ptr_eq(x, y),
         (Value::Error(x), Value::Error(y)) => x.code == y.code && x.message == y.message,
-        (Value::Enum(x), Value::Enum(y)) => x == y,
+        (Value::Enum(x), Value::Enum(y)) => {
+            if x.enum_name != y.enum_name || x.variant != y.variant {
+                false
+            } else if x.payload.len() != y.payload.len() {
+                false
+            } else {
+                let mut eq = true;
+                for (xi, yi) in x.payload.iter().zip(y.payload.iter()) {
+                    if !value_eq(xi, yi)? {
+                        eq = false;
+                        break;
+                    }
+                }
+                eq
+            }
+        }
         (Value::EnumDef(x), Value::EnumDef(y)) => Rc::ptr_eq(x, y),
         _ => false,
     })
@@ -666,7 +716,19 @@ impl Scope {
 }
 
 pub fn env_get(env: &Env, name: &str) -> Option<Value> {
-    env.borrow().get_binding(name).map(|b| b.value)
+    // Hot path: only clone the Value, never allocate a Binding.ty String just
+    // to read a variable; walk the parent chain iteratively to avoid stack frames.
+    let mut current = env.clone();
+    loop {
+        let next = {
+            let scope = current.borrow();
+            if let Some(b) = scope.vars.get(name) {
+                return Some(b.value.clone());
+            }
+            scope.parent.clone()
+        };
+        current = next?;
+    }
 }
 
 pub fn env_define(

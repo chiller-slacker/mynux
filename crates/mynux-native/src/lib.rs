@@ -32,12 +32,22 @@
 //! Arithmetic keeps i64 two's-complement wrapping; division and modulo are
 //! guarded against zero and the `MIN / -1` trap.
 
+mod aot;
 mod bridge;
 mod compile;
 pub mod error;
 
-pub use compile::{compile_once, run_vm_fallback, FuncEvidence, NativeOutcome, NativeProgram};
+pub use aot::{
+    aot_compile, compile_aot_exe, AotArtifact, AotChunkManifest, AotManifest, AotOptions,
+    AotTarget,
+};
+pub use compile::{compile_aot_program, compile_once, run_vm_fallback, FuncEvidence, NativeOutcome, NativeProgram};
 pub use error::{ErrorKind, NativeError};
+
+/// Test-only step-budget override (see `bridge::set_test_step_budget`).
+pub use bridge::set_test_step_budget;
+/// Shared step ceiling (see `bridge::MAX_NATIVE_STEPS`).
+pub use bridge::MAX_NATIVE_STEPS;
 
 /// Cranelift codegen / JIT module version actually linked in.
 pub const CRANELIFT_VERSION: &str = cranelift_jit::VERSION;

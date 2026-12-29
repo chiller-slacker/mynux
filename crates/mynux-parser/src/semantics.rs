@@ -290,43 +290,48 @@ fn flatten_class(
     stack.push(name.to_string());
     let mut flat = original.clone();
     if let Some(parent) = &original.extends {
-        defs.get(parent).ok_or_else(|| {
-            ParseError::new(
-                format!("类 '{}' 继承了未知父类 '{}'", name, parent),
-                original.span,
-            )
-        })?;
-        if positions[parent] > positions[name] {
-            return Err(ParseError::new(
-                format!(
-                    "父类 '{}' 必须先于子类 '{}' 定义，保证两个后端顺序一致",
-                    parent, name
-                ),
-                original.span,
-            ));
-        }
-        let parent_flat = flatten_class(parent, defs, positions, cache, stack)?;
-        flat.fields = parent_flat.fields.clone();
-        flat.methods = parent_flat.methods.clone();
-        flat.constructor = parent_flat.constructor.clone();
-        for field in &original.fields {
-            if flat.fields.iter().any(|f| f.name == field.name) {
-                return Err(ParseError::new(
-                    format!("字段 '{}.{}' 与继承字段重复", name, field.name),
-                    field.span,
-                ));
+        // A parent that is not defined in this same source file is an external
+        // module-qualified class (`utils.Base`); it is resolved and attached at
+        // runtime, so this front-end pass must not flatten or reject it here.
+        match defs.get(parent) {
+            Some(_) => {
+                if positions[parent] > positions[name] {
+                    return Err(ParseError::new(
+                        format!(
+                            "父类 '{}' 必须先于子类 '{}' 定义，保证两个后端顺序一致",
+                            parent, name
+                        ),
+                        original.span,
+                    ));
+                }
+                let parent_flat = flatten_class(parent, defs, positions, cache, stack)?;
+                flat.fields = parent_flat.fields.clone();
+                flat.methods = parent_flat.methods.clone();
+                flat.constructor = parent_flat.constructor.clone();
+                for field in &original.fields {
+                    if flat.fields.iter().any(|f| f.name == field.name) {
+                        return Err(ParseError::new(
+                            format!("字段 '{}.{}' 与继承字段重复", name, field.name),
+                            field.span,
+                        ));
+                    }
+                    flat.fields.push(field.clone());
+                }
+                for method in &original.methods {
+                    if let Some(existing) = flat.methods.iter_mut().find(|m| m.name == method.name) {
+                        *existing = method.clone();
+                    } else {
+                        flat.methods.push(method.clone());
+                    }
+                }
+                if original.constructor.is_some() {
+                    flat.constructor = original.constructor.clone();
+                }
             }
-            flat.fields.push(field.clone());
-        }
-        for method in &original.methods {
-            if let Some(existing) = flat.methods.iter_mut().find(|m| m.name == method.name) {
-                *existing = method.clone();
-            } else {
-                flat.methods.push(method.clone());
+            None => {
+                // External parent: keep the local declaration as-is; runtime
+                // class resolution validates that the imported class exists.
             }
-        }
-        if original.constructor.is_some() {
-            flat.constructor = original.constructor.clone();
         }
     }
     stack.pop();

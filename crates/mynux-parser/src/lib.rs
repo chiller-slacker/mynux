@@ -10,6 +10,10 @@ use mynux_ast::*;
 use mynux_lexer::{lex, LexError, Token, TokenKind};
 
 mod semantics;
+mod static_check;
+mod generics;
+
+pub use static_check::{check_program as static_check_program, StaticDiagnostic};
 
 #[derive(Clone, Debug)]
 pub struct ParseError {
@@ -238,6 +242,21 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Reject a language keyword used as a bound name (ISS-P0-06).
+    /// The error is fatal: a declaration/parameter/field/method/match binding
+    /// name position cannot roll back to a raw Linux command line when the name
+    /// is a keyword.
+    fn reject_keyword_name(&self, name: &str, span: Span, what: &str) -> Result<(), ParseError> {
+        if is_keyword_name(name) {
+            Err(ParseError::fatal(
+                format!("{} 不能使用关键字 '{}' 作为名字", what, name),
+                span,
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     fn is_declared_var(&self, name: &str) -> bool {
         self.var_scopes.iter().rev().any(|s| s.contains(name))
     }
@@ -436,7 +455,7 @@ impl<'a> Parser<'a> {
                 "let" => self.parse_let(false),
                 "const" => self.parse_const(false),
                 "set" => self.parse_set(),
-                "function" => self.try_declaration(|p| p.parse_function(false)),
+                "function" => self.try_declaration(|p| p.parse_function(false, false)),
                 "class" => self.try_declaration(|p| p.parse_class(false)),
                 "interface" => self.try_declaration(|p| p.parse_interface(false)),
                 "enum" => self.try_declaration(|p| p.parse_enum(false)),
@@ -465,23 +484,21 @@ impl<'a> Parser<'a> {
                 }
                 "module" => self.parse_module(),
                 "import" => self.parse_import(),
+                // `super.method ...` statement start is an expression statement;
+                // a bare `super` alone keeps the Linux command fallback below.
+                "super" if matches!(self.peek_n(1).kind, TokenKind::Dot) => {
+                    let expr = self.parse_expression()?;
+                    let sp = expr.span();
+                    Ok(Stmt::Expr { expr, span: sp })
+                }
                 "async" => {
-                    // `async` is reserved for a future async-function feature.
-                    // Only flag it in a declaration-looking position; a bare
-                    // `async ...` command line keeps its original argv.
-                    let next_is_decl = matches!(
-                        self.peek_n(1).kind,
-                        TokenKind::Ident(ref s)
-                            if matches!(
-                                s.as_str(),
-                                "function" | "method" | "class" | "interface" | "enum" | "constructor"
-                            )
-                    );
-                    if next_is_decl {
-                        Err(ParseError::fatal(
-                            "当前版本尚不支持 async 异步函数",
-                            tok.span,
-                        ))
+                    // `async function f(...) { ... }` is an async function
+                    // declaration.  A bare `async ...` command line (not
+                    // followed by `function`) keeps its original argv.
+                    if matches!(self.peek_n(1).kind, TokenKind::Ident(ref s) if s == "function")
+                    {
+                        self.advance(); // `async`
+                        self.try_declaration(|p| p.parse_function(false, true))
                     } else {
                         let line = self.parse_command_chain()?;
                         Ok(Stmt::Command {
@@ -628,8 +645,9 @@ impl<'a> Parser<'a> {
 
     fn parse_pub(&mut self) -> Result<Stmt, ParseError> {
         let pub_tok = self.advance();
+        let is_async = self.eat_ident("async");
         if self.is_ident("function") {
-            return self.parse_function(true);
+            return self.parse_function(true, is_async);
         }
         if self.is_ident("class") {
             return self.parse_class(true);
@@ -655,6 +673,7 @@ impl<'a> Parser<'a> {
     fn parse_let(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
         let kw = self.advance();
         let (name, name_sp) = self.expect_ident("变量名")?;
+        self.reject_keyword_name(&name, name_sp, "变量")?;
         let mut span = Span::merge(kw.span, name_sp);
         let ty = self.parse_optional_type()?;
         if self.at_stmt_end() {
@@ -696,7 +715,17 @@ impl<'a> Parser<'a> {
                     }
                     Err(e) => {
                         self.pos = save;
-                        return Err(e);
+                        // Fatal diagnostics (depth budget, unsupported features,
+                        // keyword declaration names) must not be rolled back to a
+                        // command pipeline parse.  Non-fatal expression parse
+                        // failures fall through to the pipeline retry below: a
+                        // module-qualified shell call such as
+                        // `collections.list (collections.list 1 2) (collections.list 3 4)`
+                        // starts with a dotted identifier, which the expression
+                        // scanner would otherwise misread as a member access.
+                        if e.fatal {
+                            return Err(e);
+                        }
                     }
                 }
                 self.pos = save;
@@ -705,6 +734,27 @@ impl<'a> Parser<'a> {
                 let pipe_res = self.parse_pipeline(CaptureMode::None);
                 match pipe_res {
                     Ok(pipe) if self.at_stmt_end() => {
+                        // ISS-P0-06: a single bare unknown identifier as the let
+                        // value is neither a declared binding/callable nor a
+                        // parameter-bearing command call; reject it as a grammar
+                        // error instead of silently falling through to a
+                        // runtime "command not found".
+                        if let Some(st) = pipe.stages.first() {
+                            let bare_unknown = !st.name.contains('.')
+                                && !self.is_declared_var(&st.name)
+                                && !self.callable_names.contains(&st.name)
+                                && !is_shell_command_name(&st.name)
+                                && st.args.is_empty();
+                            if bare_unknown {
+                                return Err(ParseError::new(
+                                    format!(
+                                        "let 值 '{}' 既不是已声明变量/函数，也不是带参数的命令调用；表达式请放在括号内，或用 `capture`/`run` 引入命令管道",
+                                        st.name
+                                    ),
+                                    st.span,
+                                ));
+                            }
+                        }
                         let sp = Span::merge(span, pipe.span);
                         ValueSource::Command(pipe_into_span(pipe, sp))
                     }
@@ -763,6 +813,10 @@ impl<'a> Parser<'a> {
             | TokenKind::Plus
             | TokenKind::DollarLParen => true,
             TokenKind::Ident(n) => {
+                // `await <expr>` always starts an expression in let/set value.
+                if n == "await" {
+                    return true;
+                }
                 if self.callable_names.contains(n) && !self.is_declared_var(n) {
                     // A declared function/class is a command word: `let x f -1`
                     // is a call, not the expression `f - 1`.
@@ -798,7 +852,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Reject generic argument lists (`List<Int>`, `C<T>`) at a type or
-    /// declaration position; generics are not part of this version.
+    /// declaration position that does not accept them in this version.
     fn reject_generic_args(&self, name_span: Span) -> Result<(), ParseError> {
         if matches!(self.peek_kind(), TokenKind::Lt) {
             Err(ParseError::fatal(
@@ -809,6 +863,83 @@ impl<'a> Parser<'a> {
             let _ = name_span;
             Ok(())
         }
+    }
+
+    /// Parse an optional declaration-level generic parameter list after a
+    /// function/class name: `<T, U>`.  Returns an empty list when the next
+    /// token is not `<`.  Generic parameters are erased at runtime; they are
+    /// static-check metadata only.
+    fn parse_generic_params(&mut self) -> Result<Vec<GenericParam>, ParseError> {
+        if !self.check(&TokenKind::Lt) {
+            return Ok(Vec::new());
+        }
+        let _lt = self.advance();
+        let mut params: Vec<GenericParam> = Vec::new();
+        loop {
+            let (name, span) = self.expect_ident("类型参数名")?;
+            self.reject_keyword_name(&name, span, "类型参数")?;
+            if params.iter().any(|p| p.name == name) {
+                return Err(ParseError::fatal(
+                    format!("类型参数 '{}' 重复声明", name),
+                    span,
+                ));
+            }
+            params.push(GenericParam { name, span });
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+                continue;
+            }
+            break;
+        }
+        self.expect_kind(&TokenKind::Gt, "泛型参数列表需要用 '>' 闭合")?;
+        Ok(params)
+    }
+
+    /// Speculatively parse a call-site type argument list `<Int, Text>` after
+    /// a callable expression.  The list commits only when it closes with `>`
+    /// and is immediately followed by `(`; otherwise the parser rolls back and
+    /// the `<` is treated as the comparison operator.  Returns the parsed
+    /// type arguments (empty on non-match), so no extra parentheses are
+    /// needed to disambiguate `f<T>(x)` from `f < T`.
+    fn try_parse_call_type_args(&mut self) -> Vec<TypeArg> {
+        let snap = self.snapshot();
+        if !self.check(&TokenKind::Lt) {
+            return Vec::new();
+        }
+        self.advance();
+        let mut args: Vec<TypeArg> = Vec::new();
+        let mut ok = true;
+        loop {
+            match self.peek().clone() {
+                Token {
+                    kind: TokenKind::Ident(n),
+                    span,
+                    ..
+                } => {
+                    self.advance();
+                    args.push(TypeArg { name: n, span });
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+                continue;
+            }
+            break;
+        }
+        if !ok || !self.check(&TokenKind::Gt) {
+            self.restore(snap);
+            return Vec::new();
+        }
+        self.advance(); // '>'
+        if !self.check(&TokenKind::LParen) {
+            self.restore(snap);
+            return Vec::new();
+        }
+        args
     }
 
     fn parse_optional_type(&mut self) -> Result<Option<String>, ParseError> {
@@ -824,7 +955,8 @@ impl<'a> Parser<'a> {
 
     fn parse_const(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
         let kw = self.advance();
-        let (name, _) = self.expect_ident("常量名")?;
+        let (name, name_sp) = self.expect_ident("常量名")?;
+        self.reject_keyword_name(&name, name_sp, "常量")?;
         let ty = self.parse_optional_type()?;
         if self.at_stmt_end() {
             return Err(ParseError::new("const 缺少表达式", self.peek().span));
@@ -844,6 +976,11 @@ impl<'a> Parser<'a> {
     fn parse_set(&mut self) -> Result<Stmt, ParseError> {
         let kw = self.advance();
         let (name, name_sp) = self.expect_ident("赋值目标")?;
+        // A dotted member receiver (`self.name`) keeps the receiver keyword;
+        // only a plain keyword target is rejected.
+        if !matches!(self.peek_kind(), TokenKind::Dot) {
+            self.reject_keyword_name(&name, name_sp, "赋值目标")?;
+        }
         let mut expr = Expr::Var(name, name_sp);
         let mut span = Span::merge(kw.span, name_sp);
         while matches!(self.peek_kind(), TokenKind::Dot) {
@@ -855,10 +992,17 @@ impl<'a> Parser<'a> {
         if self.at_stmt_end() {
             return Err(ParseError::new("set 缺少值", self.peek().span));
         }
-        let value = self.parse_expression()?;
+        // A malformed `set` value is a hard grammar error: once the assignment
+        // target commits, the declaration must not roll back to a raw command
+        // line (which would surface a spurious `{`/`}` recovery span ahead of
+        // the real `=` error).
+        let value = match self.parse_expression() {
+            Ok(v) => v,
+            Err(e) => return Err(ParseError::fatal(e.message, e.span)),
+        };
         span = Span::merge(span, value.span());
-        let target = match expr {
-            Expr::Var(n, s) => AssignTarget::Var(n, s),
+        let target = match &expr {
+            Expr::Var(n, s) => AssignTarget::Var(n.clone(), *s),
             Expr::Member(_, _, _) => {
                 // flatten only the last member for the AST assignment target
                 let (base, field, fsp) = match expr_unwrap_member(expr) {
@@ -876,10 +1020,11 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_function(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
+    fn parse_function(&mut self, is_pub: bool, is_async: bool) -> Result<Stmt, ParseError> {
         let kw = self.advance(); // function
         let (name, name_span) = self.expect_ident("函数名")?;
-        self.reject_generic_args(name_span)?;
+        self.reject_keyword_name(&name, name_span, "函数")?;
+        let type_params = self.parse_generic_params()?;
         let params = self.parse_params()?;
         let returns = self.parse_returns()?;
         let saved_loop = self.loop_depth;
@@ -895,6 +1040,8 @@ impl<'a> Parser<'a> {
             body,
             is_pub,
             span,
+            type_params,
+            is_async,
         }))
     }
 
@@ -915,6 +1062,7 @@ impl<'a> Parser<'a> {
                     }
                     // Stop if a block starts unexpectedly; valid params are identifiers.
                     self.advance();
+                    self.reject_keyword_name(&s, span, "参数")?;
                     let ty = self.parse_optional_type()?;
                     params.push(Param { name: s, ty, span });
                 }
@@ -939,9 +1087,12 @@ impl<'a> Parser<'a> {
     fn parse_class(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
         let kw = self.advance(); // class
         let (name, name_span) = self.expect_ident("类名")?;
-        self.reject_generic_args(name_span)?;
+        self.reject_keyword_name(&name, name_span, "类")?;
+        let type_params = self.parse_generic_params()?;
         let extends = if self.eat_ident("extends") {
-            let (parent, parent_span) = self.expect_ident("父类名")?;
+            // The parent may be a locally defined class or a module-qualified
+            // class (`utils.Base`); the dotted form is resolved at runtime.
+            let (parent, parent_span) = self.parse_dotted_name()?;
             self.reject_generic_args(parent_span)?;
             Some(parent)
         } else {
@@ -978,6 +1129,7 @@ impl<'a> Parser<'a> {
                     constructor,
                     is_pub,
                     span,
+                    type_params,
                 }));
             }
             if self.at_eof() {
@@ -990,7 +1142,8 @@ impl<'a> Parser<'a> {
             }
             if self.is_ident("field") {
                 let fkw = self.advance();
-                let (fname, _) = self.expect_ident("字段名")?;
+                let (fname, fspan) = self.expect_ident("字段名")?;
+                self.reject_keyword_name(&fname, fspan, "字段")?;
                 let (fty, fty_span) = self.expect_ident("字段类型")?;
                 self.reject_generic_args(fty_span)?;
                 if fields.iter().any(|f: &FieldDef| f.name == fname) {
@@ -1025,7 +1178,9 @@ impl<'a> Parser<'a> {
                 self.expect_stmt_end()?;
             } else if self.is_ident("method") {
                 let mkw = self.advance();
-                let (mname, _) = self.expect_ident("方法名")?;
+                let (mname, mspan) = self.expect_ident("方法名")?;
+                self.reject_keyword_name(&mname, mspan, "方法")?;
+                let type_params = self.parse_generic_params()?;
                 let params = self.parse_params()?;
                 let returns = self.parse_returns()?;
                 let saved_loop = self.loop_depth;
@@ -1047,6 +1202,8 @@ impl<'a> Parser<'a> {
                     body,
                     is_pub: member_pub,
                     span,
+                    type_params,
+                    is_async: false,
                 });
                 self.expect_stmt_end()?;
             } else {
@@ -1065,6 +1222,7 @@ impl<'a> Parser<'a> {
     fn parse_interface(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
         let kw = self.advance();
         let (name, name_span) = self.expect_ident("接口名")?;
+        self.reject_keyword_name(&name, name_span, "接口")?;
         self.reject_generic_args(name_span)?;
         let mut extends = Vec::new();
         if self.eat_ident("extends") {
@@ -1122,6 +1280,8 @@ impl<'a> Parser<'a> {
                 body,
                 is_pub: false,
                 span: mkw.span,
+                type_params: Vec::new(),
+                is_async: false,
             });
             self.expect_stmt_end()?;
         }
@@ -1130,9 +1290,11 @@ impl<'a> Parser<'a> {
     fn parse_enum(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
         let kw = self.advance();
         let (name, name_span) = self.expect_ident("枚举名")?;
+        self.reject_keyword_name(&name, name_span, "枚举")?;
         self.reject_generic_args(name_span)?;
         self.expect_kind(&TokenKind::LBrace, "enum 后需要 '{'")?;
         let mut variants = Vec::new();
+        let mut variant_params: Vec<Vec<String>> = Vec::new();
         loop {
             self.skip_newlines();
             if matches!(self.peek_kind(), TokenKind::Comma) {
@@ -1148,6 +1310,7 @@ impl<'a> Parser<'a> {
                 return Ok(Stmt::Enum(EnumDef {
                     name,
                     variants,
+                    variant_params,
                     is_pub,
                     span: Span::merge(kw.span, close.span),
                 }));
@@ -1159,13 +1322,56 @@ impl<'a> Parser<'a> {
                     span,
                 ));
             }
+            let params = self.parse_enum_payload_params()?;
+            for p in &params {
+                if params.iter().filter(|x| *x == p).count() > 1 {
+                    return Err(ParseError::new(
+                        format!("枚举变体 '{}' 的关联值参数 '{}' 重复声明", variant, p),
+                        span,
+                    ));
+                }
+            }
             variants.push(variant);
+            variant_params.push(params);
         }
+    }
+
+    /// Parse the optional `(param, ...)` payload list after an enum variant.
+    /// Returns an empty list when the variant carries no associated value.
+    fn parse_enum_payload_params(&mut self) -> Result<Vec<String>, ParseError> {
+        if !matches!(self.peek_kind(), TokenKind::LParen) {
+            return Ok(Vec::new());
+        }
+        let open = self.advance();
+        let mut params = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.check(&TokenKind::RParen) {
+                self.advance();
+                break;
+            }
+            let (p, _) = self.expect_ident("关联值参数名")?;
+            params.push(p);
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+                continue;
+            }
+            if self.check(&TokenKind::RParen) {
+                self.advance();
+                break;
+            }
+            return Err(ParseError::new(
+                "枚举关联值参数列表需要用 ',' 分隔，并用 ')' 闭合",
+                open.span,
+            ));
+        }
+        Ok(params)
     }
 
     fn parse_type_alias(&mut self) -> Result<Stmt, ParseError> {
         let kw = self.advance();
         let (name, nspan) = self.expect_ident("类型别名")?;
+        self.reject_keyword_name(&name, nspan, "类型别名")?;
         let (target, tspan) = self.expect_ident("目标类型")?;
         self.reject_generic_args(tspan)?;
         // A type alias commits as a declaration only when it does not shadow a
@@ -1319,11 +1525,12 @@ impl<'a> Parser<'a> {
                 if default.is_some() {
                     return Err(ParseError::new("default 之后不能再出现 case", ckw.span));
                 }
-                let pattern = self.parse_expression()?;
+                let (pattern, bindings) = self.parse_match_pattern()?;
                 let body = self.parse_block()?;
                 let span = Span::merge(ckw.span, body.span);
                 cases.push(MatchCase {
                     pattern,
+                    bindings,
                     body,
                     span,
                 });
@@ -1345,6 +1552,77 @@ impl<'a> Parser<'a> {
                 ));
             }
         }
+    }
+
+    /// Parse a match case pattern.  Besides plain expressions (literals, member
+    /// equality), this recognizes enum payload patterns:
+    ///
+    /// - `Enum.Variant`        — qualified equality, no binding
+    /// - `Enum.Variant(a, b)`  — qualified payload, bind `a`, `b`
+    /// - `Variant(a, b)`       — bare variant, match by variant only
+    fn parse_match_pattern(&mut self) -> Result<(Expr, Vec<String>), ParseError> {
+        let tok = self.peek().clone();
+        if let TokenKind::Ident(first) = &tok.kind {
+            let dot_next = matches!(self.peek_n(1).kind, TokenKind::Dot) && self.peek_n(1).glued;
+            let lpar_next = matches!(self.peek_n(1).kind, TokenKind::LParen);
+            if dot_next {
+                self.advance(); // Enum
+                self.advance(); // Dot
+                let (variant, vspan) = self.expect_ident("枚举变体名")?;
+                let bindings = self.parse_match_bindings()?;
+                let pat = Expr::Member(
+                    Box::new(Expr::Var(first.clone(), tok.span)),
+                    variant,
+                    Span::merge(tok.span, vspan),
+                );
+                return Ok((pat, bindings));
+            }
+            if lpar_next {
+                self.advance(); // Variant
+                let bindings = self.parse_match_bindings()?;
+                let pat = Expr::Member(
+                    Box::new(Expr::Var(String::new(), tok.span)),
+                    first.clone(),
+                    tok.span,
+                );
+                return Ok((pat, bindings));
+            }
+        }
+        let expr = self.parse_expression()?;
+        Ok((expr, Vec::new()))
+    }
+
+    /// Parse the optional `(a, b, ...)` binding list after an enum payload
+    /// pattern.  Returns an empty list for a plain variant pattern.
+    fn parse_match_bindings(&mut self) -> Result<Vec<String>, ParseError> {
+        if !matches!(self.peek_kind(), TokenKind::LParen) {
+            return Ok(Vec::new());
+        }
+        let open = self.advance();
+        let mut bindings = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.check(&TokenKind::RParen) {
+                self.advance();
+                break;
+            }
+            let (b, bsp) = self.expect_ident("绑定变量名")?;
+            self.reject_keyword_name(&b, bsp, "绑定变量")?;
+            bindings.push(b);
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+                continue;
+            }
+            if self.check(&TokenKind::RParen) {
+                self.advance();
+                break;
+            }
+            return Err(ParseError::new(
+                "match 绑定变量列表需要用 ',' 分隔，并用 ')' 闭合",
+                open.span,
+            ));
+        }
+        Ok(bindings)
     }
 
     fn parse_try(&mut self) -> Result<Stmt, ParseError> {
@@ -1516,6 +1794,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
+        if self.is_ident("await") {
+            let tok = self.advance();
+            let _guard = self.depth_guard(tok.span)?;
+            let inner = self.parse_bp(3)?;
+            let sp = Span::merge(tok.span, inner.span());
+            return Ok(Expr::Await(Box::new(inner), sp));
+        }
         if self.is_ident("not") {
             let tok = self.advance();
             let _guard = self.depth_guard(tok.span)?;
@@ -1547,13 +1832,115 @@ impl<'a> Parser<'a> {
 
     fn parse_postfix(&mut self) -> Result<Expr, ParseError> {
         let mut expr = self.parse_primary()?;
-        while matches!(self.peek_kind(), TokenKind::Dot) {
-            self.advance();
-            let (field, fsp) = self.expect_ident("成员名")?;
-            let sp = Span::merge(expr.span(), fsp);
-            expr = Expr::Member(Box::new(expr), field, sp);
+        let mut pending_type_args: Vec<TypeArg> = Vec::new();
+        loop {
+            match self.peek_kind() {
+                TokenKind::Dot => {
+                    pending_type_args = Vec::new();
+                    self.advance();
+                    let (field, fsp) = self.expect_ident("成员名")?;
+                    let sp = Span::merge(expr.span(), fsp);
+                    expr = Expr::Member(Box::new(expr), field, sp);
+                }
+                // Generic call-site type arguments: `f<Int>(x)`.  Commits only
+                // when the `<...>` list closes and is followed by `(`;
+                // otherwise `<` is the comparison operator.
+                TokenKind::Lt => match &expr {
+                    Expr::Member(_, _, _) | Expr::Var(_, _) => {
+                        let args = self.try_parse_call_type_args();
+                        if args.is_empty() {
+                            break;
+                        }
+                        pending_type_args = args;
+                    }
+                    _ => break,
+                },
+                // Parenthesized call sugar for member/qualified callables and
+                // enum variants: `Result.Ok(42)`.  Plain `Var(...)` without a
+                // member is left to the existing inline-command disambiguation.
+                TokenKind::LParen => match &expr {
+                    Expr::Member(_, _, _) | Expr::Var(_, _) => {
+                        let call = self.parse_paren_call(
+                            &expr,
+                            std::mem::take(&mut pending_type_args),
+                        )?;
+                        expr = call;
+                    }
+                    _ => break,
+                },
+                _ => break,
+            }
         }
         Ok(expr)
+    }
+
+    /// Parse `callee(arg, ...)` after an already-parsed member/var expression.
+    /// Produces an inline-command pipeline so the existing command argument
+    /// evaluation and internal stage dispatch handle argument values.
+    /// `type_args` carries explicit generic call-site type arguments (erased
+    /// at runtime; consumed by the static generic check).
+    fn parse_paren_call(
+        &mut self,
+        callee: &Expr,
+        type_args: Vec<TypeArg>,
+    ) -> Result<Expr, ParseError> {
+        let lpar = self.advance();
+        let mut args = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.check(&TokenKind::RParen) {
+                self.advance();
+                break;
+            }
+            let e = self.parse_expression()?;
+            args.push(Arg::Expr(e));
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+                continue;
+            }
+            if self.check(&TokenKind::RParen) {
+                self.advance();
+                break;
+            }
+            return Err(ParseError::new(
+                "调用参数需要用 ',' 分隔，并用 ')' 闭合",
+                lpar.span,
+            ));
+        }
+        let name = match callee {
+            Expr::Var(n, _) => n.clone(),
+            Expr::Member(base, m, _) => match &**base {
+                Expr::Var(n, _) => format!("{}.{}", n, m),
+                _ => {
+                    return Err(ParseError::new(
+                        "暂不支持多级成员链上的括号调用，请先取到中间成员",
+                        callee.span(),
+                    ))
+                }
+            },
+            _ => {
+                return Err(ParseError::new(
+                    "此处不能使用括号调用",
+                    callee.span(),
+                ))
+            }
+        };
+        let stage = CommandStage {
+            name,
+            args,
+            redirects: Vec::new(),
+            env_prefix: Vec::new(),
+            force_external: false,
+            span: Span::merge(lpar.span, callee.span()),
+            type_args,
+        };
+        let span = Span::merge(lpar.span, callee.span());
+        let pipe = Pipeline {
+            mode: CaptureMode::None,
+            stages: vec![stage],
+            span,
+        };
+        Ok(Expr::InlineCommand(Box::new(pipe), span))
     }
 
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
@@ -1595,14 +1982,8 @@ impl<'a> Parser<'a> {
             }
             TokenKind::LParen => {
                 self.advance();
-                let expr = self.parse_parenthesized_content(tok.span)?;
-                let close = self.expect_kind(&TokenKind::RParen, "括号没有闭合，缺少 ')'")?;
-                match expr {
-                    Expr::CommandExpr(p, _) => {
-                        Ok(Expr::CommandExpr(p, Span::merge(tok.span, close.span)))
-                    }
-                    other => Ok(other),
-                }
+                let expr = self.parse_paren_group(tok.span)?;
+                Ok(expr)
             }
             TokenKind::Ident(name) => {
                 self.advance();
@@ -1610,10 +1991,20 @@ impl<'a> Parser<'a> {
                     "true" => Ok(Expr::Literal(Literal::Bool(true), tok.span)),
                     "false" => Ok(Expr::Literal(Literal::Bool(false), tok.span)),
                     "null" => Ok(Expr::Literal(Literal::Null, tok.span)),
-                    "super" => Err(ParseError::fatal(
-                        "当前版本尚不支持 super 关键字（父类成员访问）",
-                        tok.span,
-                    )),
+                    // `super` is a contextual receiver: it resolves to the
+                    // enclosing method's superclass at runtime, and only appears
+                    // as `super.方法`.  A bare `super` is not a valid expression.
+                    "super" => {
+                        if matches!(self.peek_n(1).kind, TokenKind::Dot) {
+                            Ok(Expr::Var("super".to_string(), tok.span))
+                        } else {
+                            Err(ParseError::new(
+                                "super 不支持单独作为表达式使用：仅支持在子类方法内以 super.方法(...) 形式调用父类方法"
+                                    .to_string(),
+                                tok.span,
+                            ))
+                        }
+                    }
                     "and" | "or" => Err(ParseError::new(
                         format!("'{}' 前面缺少左操作数", name),
                         tok.span,
@@ -1635,8 +2026,33 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_parenthesized_content(&mut self, open_span: Span) -> Result<Expr, ParseError> {
-        let _guard = self.depth_guard(open_span)?;
+    /// Group consecutive transparent parenthesized layers: `((...(v)...))` is
+    /// unwound in an explicit loop instead of one recursive descent frame per
+    /// `(`.  The shared depth budget still counts every layer; exceeding it
+    /// produces the fatal "嵌套过深" diagnostic before the default thread
+    /// stack can be exhausted.
+    fn parse_paren_group(&mut self, first_open: Span) -> Result<Expr, ParseError> {
+        let _guard = self.depth_guard(first_open)?;
+        let mut opens = vec![first_open];
+        while self.check(&TokenKind::LParen) {
+            let t = self.advance();
+            self.enter_depth(t.span)?;
+            opens.push(t.span);
+        }
+        let expr = self.parse_parenthesized_inner(first_open)?;
+        let mut span = expr.span();
+        for _ in 0..opens.len() {
+            let close = self.expect_kind(&TokenKind::RParen, "括号没有闭合，缺少 ')'")?;
+            span = Span::merge(span, close.span);
+        }
+        Ok(expr)
+    }
+
+    /// Parse one already-opened parenthesized group.  Consecutive transparent
+    /// paren layers are grouped by [`Self::parse_paren_group`] so a deep
+    /// `((...(v)...))` does not consume one parser frame per layer (debug-stack
+    /// budget, ISS-P0-02 / g44-g45).
+    fn parse_parenthesized_inner(&mut self, open_span: Span) -> Result<Expr, ParseError> {
         if self.is_ident("capture") {
             self.advance();
             let pipe = self.parse_pipeline(CaptureMode::Capture)?;
@@ -1861,19 +2277,28 @@ impl<'a> Parser<'a> {
         let mut env_prefix = Vec::new();
         while self.try_parse_env_assign(&mut env_prefix)? {}
         if self.at_stage_end() {
-            // A standalone `NAME=value` with no following command is a shell
-            // variable assignment (not a command prefix).  It is recorded with
-            // an empty command name; the runtime applies the assignment to the
-            // current shell environment.
+            // ISS-P0-05 仲裁：孤立 glued `NAME=value`（`x=1`）在命令位置保持
+            // POSIX shell 变量赋值语义——解析为 env-only 阶段（运行期
+            // EnvAssign），不产生空命令名阶段、不隐式绑定 Mynux Text 变量。
+            // spaced `x = 1` 由下方按普通命令 + argv `=` `1` 分派，同样不被
+            // 解释成语言赋值。
             if !env_prefix.is_empty() {
-                let end_span = self.prev_span();
+                let span = env_prefix
+                    .iter()
+                    .map(|a| a.span)
+                    .fold(None, |acc, sp| match acc {
+                        Some(prev) => Some(Span::merge(prev, sp)),
+                        None => Some(sp),
+                    })
+                    .unwrap_or(self.peek().span);
                 return Ok(CommandStage {
                     name: String::new(),
                     args: Vec::new(),
                     redirects: Vec::new(),
                     env_prefix,
                     force_external: false,
-                    span: Span::merge(start_span, end_span),
+                    span,
+                    type_args: Vec::new(),
                 });
             }
             return Err(ParseError::new("管道阶段缺少命令名", self.peek().span));
@@ -1889,6 +2314,7 @@ impl<'a> Parser<'a> {
         let (name, name_span) = self.parse_command_word()?;
         let mut args = Vec::new();
         let mut redirects = Vec::new();
+        let mut type_args: Vec<TypeArg> = Vec::new();
         loop {
             if self.at_stage_end() {
                 break;
@@ -1905,6 +2331,14 @@ impl<'a> Parser<'a> {
                     redirects.push(Redirect::Append(target, tok.span));
                 }
                 TokenKind::Lt => {
+                    // Generic call-site type arguments `f<Int>(x)` take
+                    // priority over the `<` input redirect; the speculative
+                    // parser rolls back on any non-call list.
+                    let generic = self.try_parse_call_type_args();
+                    if !generic.is_empty() {
+                        type_args = generic;
+                        continue;
+                    }
                     let tok = self.advance();
                     let target = self.parse_redirect_target("'<' 后缺少输入文件")?;
                     redirects.push(Redirect::In(target, tok.span));
@@ -1949,9 +2383,7 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::LParen => {
                     let open = self.advance();
-                    let expr = self.parse_parenthesized_content(open.span)?;
-                    let _close =
-                        self.expect_kind(&TokenKind::RParen, "命令参数中的括号没有闭合")?;
+                    let expr = self.parse_paren_group(open.span)?;
                     args.push(Arg::Expr(expr));
                 }
                 TokenKind::StringDouble(raw) if name == "shell" => {
@@ -1969,6 +2401,37 @@ impl<'a> Parser<'a> {
                     };
                     args.push(Arg::Word(w));
                 }
+                TokenKind::Star | TokenKind::Slash | TokenKind::Percent => {
+                    // ISS-P0-06: a bare arithmetic operator at command-argument
+                    // position is not a glob and not a valid argv word; an
+                    // expression must be written inside parentheses.  A glued
+                    // glob/path/pattern token such as `*.rs`, `/usr` or `%s`
+                    // stays a plain shell argv word and keeps the zero-rewrite form.
+                    let tok = self.peek().clone();
+                    let next = self.peek_n(1);
+                    let glued_next = matches!(
+                        next.kind,
+                        TokenKind::Ident(_)
+                            | TokenKind::Number(_)
+                            | TokenKind::Dot
+                            | TokenKind::Slash
+                            | TokenKind::Star
+                            | TokenKind::Question
+                            | TokenKind::LBracket
+                            | TokenKind::RBracket
+                            | TokenKind::Minus
+                            | TokenKind::Plus
+                            | TokenKind::Tilde
+                    ) && (next.span.start == tok.span.end || next.glued);
+                    if !glued_next {
+                        return Err(ParseError::new(
+                            "裸运算符不能作为命令参数；表达式请写在括号内，如 `((1 + 2) * 3)`",
+                            tok.span,
+                        ));
+                    }
+                    let word = self.parse_word_arg()?;
+                    args.push(Arg::Word(word));
+                }
                 _ => {
                     let word = self.parse_word_arg()?;
                     args.push(Arg::Word(word));
@@ -1983,6 +2446,7 @@ impl<'a> Parser<'a> {
             env_prefix,
             force_external,
             span: Span::merge(start_span, Span::merge(name_span, end_span)),
+            type_args,
         })
     }
 
@@ -2539,9 +3003,23 @@ fn is_shell_command_name(s: &str) -> bool {
     )
 }
 
+/// Language keywords that may not appear as a bound name (variable, parameter,
+/// function/class/interface/enum/type-alias name or match binding).  Mirrors
+/// `mynux-resolver::KEYWORDS_02`; keep the two tables in sync.
+fn is_keyword_name(name: &str) -> bool {
+    matches!(
+        name,
+        "let" | "const" | "set" | "function" | "return" | "class" | "field" | "method"
+            | "constructor" | "if" | "else" | "for" | "in" | "while" | "match" | "case"
+            | "default" | "break" | "continue" | "module" | "import" | "pub" | "try"
+            | "catch" | "throw" | "capture" | "run" | "command" | "shell" | "true"
+            | "false" | "null" | "self" | "async" | "await"
+    )
+}
+
 fn expr_unwrap_member(expr: Expr) -> Option<(Expr, String, Span)> {
-    match expr {
-        Expr::Member(base, field, sp) => Some((*base, field, sp)),
+    match &expr {
+        Expr::Member(base, field, sp) => Some(((**base).clone(), field.clone(), *sp)),
         _ => None,
     }
 }

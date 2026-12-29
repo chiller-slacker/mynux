@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import struct
 import sys
 from dataclasses import dataclass, field
@@ -37,8 +38,26 @@ import re
 
 ELF_MAGIC = b'\x7fELF'
 SHT_GNU_VERNEED = 0x6FFFFFFE
+SHT_GNU_VERSYM = 0x6FFFFFFF
 SHT_DYNSYM = 0x0B
 SHT_STRTAB = 0x03
+SHT_DYNAMIC = 0x06
+# ELF 符号绑定：STB_LOCAL=0, STB_GLOBAL=1, STB_WEAK=2
+STB_WEAK = 2
+# PT_DYNAMIC 条目标签
+DT_NEEDED = 1
+DT_RPATH = 15
+DT_RUNPATH = 29
+
+# 注入构建机 conda 前缀属于违规打包（运行期应链系统 libssl.so.3 / libcrypto.so.3）。
+CONDA_PREFIX = '/opt/miniconda3'
+# 标准系统库目录（Linux）；NEEDED 的 OpenSSL 运行库须能在这些目录解析。
+STANDARD_LIB_DIRS = (
+    '/lib', '/usr/lib',
+    '/lib/x86_64-linux-gnu', '/usr/lib/x86_64-linux-gnu',
+    '/lib64', '/usr/lib64', '/usr/local/lib',
+)
+SSL_SONAME_RE = re.compile(r'^lib(?:ssl|crypto)\.so(?:\.\d+)?$')
 
 GLIBC_RE = re.compile(r'^GLIBC_(\d+)(?:\.(\d+))?(?:\.(\d+))?$')
 
@@ -57,6 +76,17 @@ class ElfAudit:
     class_bits: int = 0
     max_glibc: tuple[int, int, int] | None = None
     required: list[str] = field(default_factory=list)
+    # 强绑定（GLOBAL）与弱绑定（WEAK）未定义符号分别收集：弱引用在目标环境
+    # 缺失时由库回退（如 Rust std 的 pidfd_spawnp 回退 fork/exec），不构成硬兼容阻塞。
+    strong_required: list[str] = field(default_factory=list)
+    weak_required: list[str] = field(default_factory=list)
+    weak_max_glibc: tuple[int, int, int] | None = None
+    # 动态段：NEEDED、RPATH、RUNPATH，以及审计发现的违规条目。
+    needed: list[str] = field(default_factory=list)
+    rpath: list[str] = field(default_factory=list)
+    runpath: list[str] = field(default_factory=list)
+    conda_rpath: list[str] = field(default_factory=list)
+    ssl_missing: list[str] = field(default_factory=list)
     error: str = ''
 
     @property
@@ -133,6 +163,34 @@ def parse_elf(data: bytes) -> ElfAudit:
             return data[s['off']:s['off'] + s['size']]
         return b''
 
+    # 动态段：NEEDED 依赖、RPATH / RUNPATH（用于 conda 注入与 OpenSSL 解析审计）。
+    needed: list[str] = []
+    rpath: list[str] = []
+    runpath: list[str] = []
+    dynsec = next((s for s in sections if s['type'] == SHT_DYNAMIC), None)
+    if dynsec is not None:
+        dynstr = dynstr_for(dynsec)
+        entsize = 16 if ei_class == 2 else 8
+        val_off = 8 if ei_class == 2 else 4
+        width = 'Q' if ei_class == 2 else 'I'
+        off = dynsec['off']
+        end = off + dynsec['size']
+        while off + entsize <= end:
+            d_tag = _unpack(data, off, width, little)
+            d_val = _unpack(data, off + val_off, width, little)
+            if d_tag == DT_NEEDED:
+                needed.append(_read_str(dynstr, d_val))
+            elif d_tag == DT_RPATH:
+                rpath.append(_read_str(dynstr, d_val))
+            elif d_tag == DT_RUNPATH:
+                runpath.append(_read_str(dynstr, d_val))
+            off += entsize
+    audit.needed = needed
+    audit.rpath = rpath
+    audit.runpath = runpath
+
+    # verneed 版本索引 -> 版本名（aux vna_other 即 .gnu.version 引用的版本号）。
+    version_by_index: dict[int, str] = {}
     versions: set[str] = set()
     for section in sections:
         if section['type'] != SHT_GNU_VERNEED:
@@ -143,31 +201,75 @@ def parse_elf(data: bytes) -> ElfAudit:
         v = section['off']
         v_end = section['off'] + section['size']
         while v < v_end:
-            vn_version = _unpack(data, v + 0, 'H', little)
             vn_cnt = _unpack(data, v + 2, 'H', little)
-            vn_file = _unpack(data, v + 4, 'I', little)
             vn_aux = _unpack(data, v + 8, 'I', little)
             vn_next = _unpack(data, v + 12, 'I', little)
-            lib = _read_str(dynstr, vn_file)
             a = v + vn_aux
             for _ in range(vn_cnt):
+                vna_other = _unpack(data, a + 6, 'H', little)
                 vna_name = _unpack(data, a + 8, 'I', little)
                 vna_next = _unpack(data, a + 12, 'I', little)
                 name = _read_str(dynstr, vna_name)
+                version_by_index[vna_other] = name
                 if GLIBC_RE.match(name):
                     versions.add(name)
                 a += vna_next
             if vn_next == 0:
                 break
             v += vn_next
-        # 库名仅作参考，不参与阈值比较
-        _ = lib
+
+    # 逐 dynsym 判定绑定：只统计未定义（st_shndx==0）外部符号；WEAK 单独归类。
+    strong: set[str] = set()
+    weak: set[str] = set()
+    dynsym_sec = next((s for s in sections if s['type'] == SHT_DYNSYM), None)
+    versym_sec = next((s for s in sections if s['type'] == SHT_GNU_VERSYM), None)
+    if dynsym_sec is not None and versym_sec is not None:
+        dynstr = dynstr_for(dynsym_sec)
+        symsize = 24 if ei_class == 2 else 16
+        symbuf = data[dynsym_sec['off']:dynsym_sec['off'] + dynsym_sec['size']]
+        versym = data[versym_sec['off']:versym_sec['off'] + versym_sec['size']]
+        for i in range(len(symbuf) // symsize):
+            off = i * symsize
+            st_name = _unpack(symbuf, off, 'I', little)
+            st_info = symbuf[off + 4]
+            st_shndx = _unpack(symbuf, off + 6, 'H', little)
+            if st_shndx != 0:
+                continue
+            if i * 2 + 1 >= len(versym):
+                continue
+            vi = _unpack(versym, i * 2, 'H', little) & 0x7FFF
+            ver = version_by_index.get(vi)
+            if not ver or not GLIBC_RE.match(ver):
+                continue
+            if (st_info >> 4) == STB_WEAK:
+                weak.add(ver)
+            else:
+                strong.add(ver)
 
     audit.required = sorted(versions)
-    parsed = [p for p in (parse_version(x) for x in versions) if p]
-    if parsed:
-        audit.max_glibc = max(parsed)
+    audit.strong_required = sorted(strong)
+    audit.weak_required = sorted(weak)
+    strong_parsed = [p for p in (parse_version(x) for x in strong) if p]
+    weak_parsed = [p for p in (parse_version(x) for x in weak) if p]
+    if strong_parsed:
+        audit.max_glibc = max(strong_parsed)
+    if weak_parsed:
+        audit.weak_max_glibc = max(weak_parsed)
     return audit
+
+
+def evaluate_dynamic(audit: ElfAudit) -> None:
+    """动态段审计：conda RPATH/RUNPATH 注入、OpenSSL 运行库标准目录解析。"""
+    audit.conda_rpath = [
+        p for p in (*audit.rpath, *audit.runpath) if CONDA_PREFIX in p
+    ]
+    if os.name != 'posix':
+        return  # 非 Linux 主机无法核对系统库目录，跳过存在性校验（不阻塞）。
+    for soname in audit.needed:
+        if not SSL_SONAME_RE.match(soname):
+            continue
+        if not any((Path(d) / soname).is_file() for d in STANDARD_LIB_DIRS):
+            audit.ssl_missing.append(soname)
 
 
 def scan_file(path: Path) -> ElfAudit:
@@ -179,15 +281,16 @@ def scan_file(path: Path) -> ElfAudit:
         return audit
     result = parse_elf(data)
     result.path = path
+    evaluate_dynamic(result)
     return result
 
 
 def collect_targets(root: Path | None, files: list[Path]) -> list[Path]:
     targets: list[Path] = []
     if root is not None:
-        for name in ('mynux', 'mynuxc'):
-            p = root / name
-            if p.is_file():
+        # 根目录下无扩展名的可执行入口（mynux/mynuxc 及次要命令入口）。
+        for p in sorted(root.iterdir()):
+            if p.is_file() and p.suffix == '':
                 targets.append(p)
         bindir = root / 'bin'
         if bindir.is_dir():
@@ -230,9 +333,9 @@ def main(argv: list[str] | None = None) -> int:
     for path in targets:
         result = scan_file(path)
         results.append(result)
-        if result.error:
-            exceeded.append(result)
-        elif result.is_elf and result.max_glibc is not None and result.max_glibc > target:
+        over_glibc = (result.is_elf and result.max_glibc is not None
+                      and result.max_glibc > target)
+        if result.error or over_glibc or result.conda_rpath or result.ssl_missing:
             exceeded.append(result)
 
     if args.json:
@@ -245,6 +348,14 @@ def main(argv: list[str] | None = None) -> int:
                     'class_bits': r.class_bits,
                     'max_glibc': '.'.join(map(str, r.max_glibc)) if r.max_glibc else None,
                     'required': r.required,
+                    'strong_required': r.strong_required,
+                    'weak_required': r.weak_required,
+                    'weak_max_glibc': '.'.join(map(str, r.weak_max_glibc)) if r.weak_max_glibc else None,
+                    'needed': r.needed,
+                    'rpath': r.rpath,
+                    'runpath': r.runpath,
+                    'conda_rpath': r.conda_rpath,
+                    'ssl_missing': r.ssl_missing,
                     'error': r.error,
                 }
                 for r in results
@@ -263,15 +374,30 @@ def main(argv: list[str] | None = None) -> int:
                 print(f'  [error] {r.path.name}: {r.error}')
                 continue
             if r.max_glibc is None:
-                print(f'  [ok] {r.path.name}: 无 GLIBC 版本需求（静态或无 libc 版本符号）')
+                weak_note = ''
+                if r.weak_required:
+                    wmx = '.'.join(map(str, r.weak_max_glibc))
+                    weak_note = f'（弱引用 GLIBC_{wmx}，缺失时回退，不阻塞）'
+                line = f'  [ok] {r.path.name}: 无强绑定 GLIBC 版本需求 {weak_note}'
             else:
                 mx = '.'.join(map(str, r.max_glibc))
-                flag = 'OK ' if r.max_glibc <= target else 'OVER'
-                print(f'  [{flag}] {r.path.name}: 最高 GLIBC_{mx}  需求={", ".join(r.required)}')
+                line = f'  [    ] {r.path.name}: 最高 GLIBC_{mx}  需求={", ".join(r.strong_required)}'
+                if r.weak_required:
+                    wmx = '.'.join(map(str, r.weak_max_glibc))
+                    line += f'；弱引用={", ".join(r.weak_required)}（最高 GLIBC_{wmx}，缺失时回退）'
+            if r.conda_rpath:
+                line += f'；违规 conda RPATH/RUNPATH={", ".join(r.conda_rpath)}'
+            if r.ssl_missing:
+                line += f'；OpenSSL 运行库未在标准目录解析={", ".join(r.ssl_missing)}'
+            flag = 'OK ' if not (r.conda_rpath or r.ssl_missing) else 'OVER'
+            if r.max_glibc is not None and r.max_glibc > target:
+                flag = 'OVER'
+            print(line.replace('[    ]', f'[{flag}]'))
         if exceeded:
-            print(f'\n审计失败：{len(exceeded)} 个文件超过 GLIBC_{tgt} 上限或无法解析')
+            print(f'\n审计失败：{len(exceeded)} 个文件超过 GLIBC_{tgt} 上限、注入 conda 路径、'
+                  f'OpenSSL 运行库缺失或无法解析')
         else:
-            print(f'\n审计通过：全部 ELF 未超过 GLIBC_{tgt} 上限')
+            print(f'\n审计通过：全部 ELF 未超过 GLIBC_{tgt} 上限，无 conda RPATH/RUNPATH 注入')
 
     return 1 if exceeded else 0
 

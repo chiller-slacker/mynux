@@ -1,0 +1,35 @@
+import std.crawl
+
+function main {
+    let html "<html><head><title>T &amp; C</title><meta name='description' content='A &amp; B'><link rel='canonical' href='/c'></head><body><ul class='list'><li class='item first' data-role='article'>A</li><li class='item' data-role='article'>B</li><li class='item' data-role='note'>C</li></ul><a href='tel:123'>t</a><a href='mailto:x@y.com'>m</a><a href='/page'>p</a></body></html>"
+
+    let meta crawl.meta "$html"
+    echo "title:" $meta.title
+    echo "description:" $meta.description
+    echo "canonical:" $meta.canonical
+
+    echo "entities:" (crawl.entities "a &amp; b &lt;c&gt; &#65;")
+
+    let robots "User-agent: *\nDisallow: /admin\nAllow: /admin/public\n"
+    echo "allow-about:" (crawl.robots_allowed "$robots" "bot" "/about")
+    echo "block-admin:" (crawl.robots_allowed "$robots" "bot" "/admin")
+    echo "allow-sub:" (crawl.robots_allowed "$robots" "bot" "/admin/public")
+
+    let child crawl.select "$html" "ul > li"
+    echo "child:" $child
+
+    let nth crawl.select "$html" "li:nth-child(2)"
+    echo "nth2:" $nth
+
+    let not crawl.select "$html" "li:not([data-role=note])"
+    echo "not:" $not
+
+    let union crawl.select "$html" ".first, [data-role=note]"
+    echo "union:" $union
+
+    let hrefs crawl.select_attr "$html" "a" "href"
+    echo "hrefs:" $hrefs
+
+    let links crawl.links "$html" "http://127.0.0.1:8080/"
+    echo "links:" $links
+}

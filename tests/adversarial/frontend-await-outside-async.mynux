@@ -1,0 +1,5 @@
+# Wave-3 async/await 负例：await 越出 async 函数体（check 诊断，rc=2）。
+# 普通 function 内不允许出现 await，span 指向 await 表达式。
+function f {
+    return await g()
+}

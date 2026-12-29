@@ -1,0 +1,5 @@
+import std.json
+
+function main {
+    echo (json.parse "{oops")
+}

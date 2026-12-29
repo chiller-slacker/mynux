@@ -1,0 +1,8 @@
+parse: [["a", "b", "c"]]
+quoted: [["x,y", "she said \"hi\""]]
+empty: []
+stringify: a,b,c
+err-row-type: TypeError: csv.stringify 每行需要 List，实际为 Int
+err-top-type: TypeError: csv.stringify 需要 List[List[Text]]，实际为 Int
+err-unclosed: CSV 存在未闭合的引号
+err-garbage: CSV 闭合引号后出现非法字符 'e'（字段内容附近）

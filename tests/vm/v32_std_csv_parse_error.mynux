@@ -1,0 +1,15 @@
+import std.csv
+
+function main {
+    try {
+        echo (csv.parse "\"abc,def")
+    } catch e {
+        echo "err-unclosed:" $e.message
+    }
+
+    try {
+        echo (csv.parse "ab\"cd\"ef,g")
+    } catch e {
+        echo "err-garbage:" $e.message
+    }
+}

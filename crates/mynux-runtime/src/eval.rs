@@ -21,6 +21,153 @@ pub enum Flow {
     Exit(i32),
 }
 
+/// Maximum inheritance chain depth.  A genuine single-inheritance chain beyond
+/// this cap is treated as a controlled cycle instead of walking forever or
+/// blowing the native stack.
+pub(crate) const MAX_INHERIT_DEPTH: usize = 128;
+
+/// Walk the parent chain from `start`, recording every class in order.
+///
+/// Returns a controlled runtime error if a class is revisited (inheritance
+/// cycle) or the depth cap is exceeded.
+pub(crate) fn ancestor_chain(start: &Rc<ClassValue>) -> Result<Vec<Rc<ClassValue>>, RuntimeError> {
+    let mut out: Vec<Rc<ClassValue>> = Vec::new();
+    let mut visited: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut cur: Option<Rc<ClassValue>> = Some(start.clone());
+    while let Some(c) = cur {
+        let id = Rc::as_ptr(&c) as usize;
+        if !visited.insert(id) {
+            return Err(RuntimeError::new(format!(
+                "继承链存在循环：回到类 '{}'",
+                c.def.name
+            )));
+        }
+        if out.len() >= MAX_INHERIT_DEPTH {
+            return Err(RuntimeError::new(format!(
+                "继承链深度超过 {} 上限，可能存在循环",
+                MAX_INHERIT_DEPTH
+            )));
+        }
+        out.push(c.clone());
+        cur = c.parent.clone();
+    }
+    Ok(out)
+}
+
+/// Resolve a method name along the class `extends` parent chain, returning the
+/// owning class and the matched method definition.  The first match wins,
+/// mirroring ordinary single-inheritance shadowing.
+fn find_method_chain(
+    class: &Rc<ClassValue>,
+    name: &str,
+) -> Result<Option<(Rc<ClassValue>, FunctionDef)>, RuntimeError> {
+    let chain = ancestor_chain(class)?;
+    for c in &chain {
+        if let Some(m) = c.def.methods.iter().find(|m| m.name == name).cloned() {
+            return Ok(Some((c.clone(), m)));
+        }
+    }
+    Ok(None)
+}
+
+/// Resolve an `extends <name>` reference against the defining module's lexical
+/// environment.  Resolution order (see handoff §3.1):
+///
+/// 1. A bare name is looked up directly in the lexical environment.
+/// 2. A dotted name `Prefix.Member[.Member]` resolves the prefix as an imported
+///    module and walks the remaining segments through public module members;
+///    the terminal binding must be a class.
+fn resolve_parent_class(env: &Env, name: &str) -> Result<Rc<ClassValue>, RuntimeError> {
+    let segments: Vec<&str> = name.split('.').collect();
+    if segments.is_empty() || segments.iter().any(|s| s.is_empty()) {
+        return Err(RuntimeError::new(format!("无效父类名 '{}'", name)));
+    }
+    if segments.len() == 1 {
+        return match env_get(env, name) {
+            Some(Value::Class(c)) => Ok(c),
+            Some(other) => Err(RuntimeError::new(format!(
+                "'{}' 不是类，不能被继承",
+                other.type_name()
+            ))),
+            None => Err(RuntimeError::new(format!("父类 '{}' 尚未定义", name))),
+        };
+    }
+    let head = segments[0];
+    let mut cur = match env_get(env, head) {
+        Some(v) => v,
+        None => {
+            return Err(RuntimeError::new(format!("父类 '{}' 尚未定义", name)));
+        }
+    };
+    for seg in &segments[1..] {
+        match cur {
+            Value::Module(m) => {
+                cur = module_get(&m, seg).ok_or_else(|| {
+                    RuntimeError::new(format!("模块 '{}' 没有公开成员 '{}'", m.name, seg))
+                })?;
+            }
+            Value::Class(_) => {
+                return Err(RuntimeError::new(format!(
+                    "父类 '{}' 不是模块限定的类引用",
+                    name
+                )));
+            }
+            other => {
+                return Err(RuntimeError::new(format!(
+                    "'{}' 不是类，不能被继承",
+                    other.type_name()
+                )));
+            }
+        }
+    }
+    match cur {
+        Value::Class(c) => Ok(c),
+        other => Err(RuntimeError::new(format!(
+            "'{}' 不是类，不能被继承",
+            other.type_name()
+        ))),
+    }
+}
+
+/// Decode an enum-variant match pattern.
+///
+/// Returns `(tag, bindings)`: `tag` is the optional `(enum_name, variant)`
+/// match; an empty `enum_name` denotes a bare variant matched by name only.
+/// `bindings` is `Some` when the parser lowered the payload binding names into
+/// the inline-command stage arguments (the current qualified-pattern shape);
+/// `None` means the caller should fall back to `MatchCase.bindings` (the Member
+/// shape the frontend is expected to emit after the parser side is aligned).
+fn decode_enum_pattern(expr: &Expr) -> (Option<(String, String)>, Option<Vec<String>>) {
+    match expr {
+        Expr::Member(base, variant, _) => match &**base {
+            Expr::Var(enum_name, _) => (
+                Some((enum_name.clone(), variant.clone())),
+                None,
+            ),
+            _ => (None, None),
+        },
+        Expr::InlineCommand(pipe, _) if pipe.stages.len() == 1 => {
+            let st = &pipe.stages[0];
+            let segs: Vec<&str> = st.name.split('.').collect();
+            if segs.len() != 2 {
+                return (None, None);
+            }
+            let mut names = Vec::new();
+            for arg in &st.args {
+                match arg {
+                    Arg::Expr(Expr::Var(n, _)) => names.push(n.clone()),
+                    _ => return (None, None),
+                }
+            }
+            (
+                Some((segs[0].to_string(), segs[1].to_string())),
+                Some(names),
+            )
+        }
+        _ => (None, None),
+    }
+}
+
 pub(crate) fn exec_statements(
     rt: &mut Runtime,
     stmts: &[Stmt],
@@ -31,9 +178,13 @@ pub(crate) fn exec_statements(
     rt.active_envs.push(env.clone());
     let result = (|| -> Result<Flow, RuntimeError> {
         for stmt in stmts {
+            // Run-backend step budget (ISS-P0-04): tick per executed statement
+            // so a runaway loop exits bounded, aligned with the VM step limit.
+            rt.check_step()?;
             // Statement-level GC safe point only: collection never runs inside
             // expression evaluation.
             rt.maybe_collect();
+            rt.obs_line(stmt_span(stmt).line);
             if let Some(code) = rt.pending_exit {
                 return Ok(Flow::Exit(code));
             }
@@ -179,7 +330,7 @@ fn exec_stmt(rt: &mut Runtime, stmt: &Stmt, env: &Env) -> Result<Flow, RuntimeEr
         Stmt::Function(def) => {
             check_user_symbol("函数", &def.name, &rt.resolver).map_err(RuntimeError::new)?;
             let fv = Rc::new(FunctionValue {
-                def: def.clone(),
+                def: crate::ast_clone::clone_function_def(def),
                 closure: env.clone(),
             });
             let fv_val = Value::Function(fv);
@@ -198,20 +349,17 @@ fn exec_stmt(rt: &mut Runtime, stmt: &Stmt, env: &Env) -> Result<Flow, RuntimeEr
         Stmt::Class(def) => {
             check_user_symbol("类", &def.name, &rt.resolver).map_err(RuntimeError::new)?;
             let parent = match &def.extends {
-                Some(name) => match env_get(env, name) {
-                    Some(Value::Class(parent)) => Some(parent),
-                    Some(_) => {
-                        return Err(RuntimeError::new(format!(
-                            "'{}' 不是类，不能被 '{}' 继承",
-                            name, def.name
-                        )))
-                    }
-                    None => return Err(RuntimeError::new(format!("父类 '{}' 尚未定义", name))),
-                },
+                Some(name) if name == &def.name => {
+                    return Err(RuntimeError::new(format!(
+                        "类 '{}' 不能继承自身",
+                        def.name
+                    )));
+                }
+                Some(name) => Some(resolve_parent_class(env, name)?),
                 None => None,
             };
             let cv = Rc::new(ClassValue {
-                def: def.clone(),
+                def: crate::ast_clone::clone_class_def(def),
                 closure: env.clone(),
                 parent,
             });
@@ -236,6 +384,7 @@ fn exec_stmt(rt: &mut Runtime, stmt: &Stmt, env: &Env) -> Result<Flow, RuntimeEr
             let ed = Rc::new(EnumDefValue {
                 name: def.name.clone(),
                 variants: def.variants.clone(),
+                params: def.variant_params.clone(),
             });
             env_define(
                 env,
@@ -290,6 +439,10 @@ fn exec_stmt(rt: &mut Runtime, stmt: &Stmt, env: &Env) -> Result<Flow, RuntimeEr
             }
             let flow = (|| -> Result<Flow, RuntimeError> {
                 for item in items {
+                    // ISS-W4-01: tick one budget step per iteration so an empty
+                    // body over a large list still hits the step budget instead
+                    // of looping without any statement-level tick.
+                    rt.check_step()?;
                     let iter_env = new_env(Some(env.clone()));
                     env_define(&iter_env, var, item, true, false, BindingKind::Let, None)?;
                     let flow = exec_statements(rt, &body.stmts, &iter_env)?;
@@ -312,6 +465,11 @@ fn exec_stmt(rt: &mut Runtime, stmt: &Stmt, env: &Env) -> Result<Flow, RuntimeEr
                 if !b {
                     break;
                 }
+                // ISS-W4-01: tick one budget step per true iteration before the
+                // body, so an empty body (`while true {}`) still hits the step
+                // budget. `while false {}` performs zero iterations and burns
+                // no iteration step.
+                rt.check_step()?;
                 let body_env = new_env(Some(env.clone()));
                 let flow = exec_statements(rt, &body.stmts, &body_env)?;
                 match flow {
@@ -334,10 +492,65 @@ fn exec_stmt(rt: &mut Runtime, stmt: &Stmt, env: &Env) -> Result<Flow, RuntimeEr
             rt.push_managed(subj.clone());
             let result = (|| -> Result<Flow, RuntimeError> {
                 for case in cases {
-                    let pat = rt.eval_expr(&case.pattern, env)?;
-                    let eq = value_eq(&subj, &pat)?;
-                    if eq {
-                        return exec_block(rt, &case.body, env);
+                    // Enum variant patterns are matched by tag without evaluating
+                    // the pattern as a standalone expression: qualified `Enum.Variant`,
+                    // and bare `Variant` (empty base identifier) which matches by
+                    // variant name only.  The parser currently lowers a qualified
+                    // payload pattern `Enum.Variant(a, b)` into an inline-command
+                    // stage `Enum.Variant` whose argument names carry the binding
+                    // identifiers, so both the Member shape and that lowering are
+                    // decoded here.  Any other pattern falls back to plain value
+                    // equality against an evaluated pattern expression.
+                    let (tag, decoded) = decode_enum_pattern(&case.pattern);
+                    let pat_bindings: Vec<String> = match decoded {
+                        Some(v) => v,
+                        None => case.bindings.clone(),
+                    };
+                    let matches = match &tag {
+                        Some((enum_name, variant)) => match &subj {
+                            Value::Enum(e) => {
+                                (enum_name.is_empty() || e.enum_name == *enum_name)
+                                    && e.variant == *variant
+                            }
+                            _ => false,
+                        },
+                        None => {
+                            let pat = rt.eval_expr(&case.pattern, env)?;
+                            value_eq(&subj, &pat)?
+                        }
+                    };
+                    if matches {
+                        let body_env = new_env(Some(env.clone()));
+                        if !pat_bindings.is_empty() {
+                            let e = match &subj {
+                                Value::Enum(e) => e.clone(),
+                                other => {
+                                    return Err(RuntimeError::type_error(format!(
+                                        "match 绑定只能作用于带关联值的枚举，得到 {}",
+                                        other.type_name()
+                                    )));
+                                }
+                            };
+                            if e.payload.len() != pat_bindings.len() {
+                                return Err(RuntimeError::new(format!(
+                                    "枚举变体 '{}.{}' 绑定数不匹配：需要 {} 个，实际带 {} 个关联值",
+                                    e.enum_name, e.variant,
+                                    pat_bindings.len(), e.payload.len()
+                                )));
+                            }
+                            for (name, val) in pat_bindings.iter().zip(e.payload.iter().cloned()) {
+                                env_define(
+                                    &body_env,
+                                    name,
+                                    val,
+                                    false,
+                                    false,
+                                    BindingKind::Let,
+                                    None,
+                                )?;
+                            }
+                        }
+                        return exec_statements(rt, &case.body.stmts, &body_env);
                     }
                 }
                 if let Some(d) = default {
@@ -444,19 +657,26 @@ fn set_object_field(
     val: Value,
 ) -> Result<(), RuntimeError> {
     let mut o = obj.borrow_mut();
-    let decl = o
-        .class
-        .def
-        .fields
-        .iter()
-        .find(|f| f.name == field)
-        .cloned()
-        .ok_or_else(|| {
-            RuntimeError::new(format!(
-                "类 '{}' 没有声明字段 '{}'",
-                o.class.def.name, field
-            ))
-        })?;
+    // Field declarations are looked up along the ancestor chain as well, so a
+    // cross-file subclass (whose front-end declaration was not flattened) can
+    // still set fields initialized by an ancestor constructor.
+    let mut decl: Option<FieldDef> = None;
+    let mut chain_cur: Option<Rc<ClassValue>> = Some(o.class.clone());
+    let mut depth = 0;
+    while let Some(c) = chain_cur {
+        if let Some(f) = c.def.fields.iter().find(|f| f.name == field).cloned() {
+            decl = Some(f);
+            break;
+        }
+        chain_cur = c.parent.clone();
+        depth += 1;
+        if depth > MAX_INHERIT_DEPTH {
+            return Err(RuntimeError::new("继承链深度超过上限，可能存在循环"));
+        }
+    }
+    let decl = decl.ok_or_else(|| {
+        RuntimeError::new(format!("类 '{}' 没有声明字段 '{}'", o.class.def.name, field))
+    })?;
     check_type(&val, &decl.ty).map_err(|m| {
         RuntimeError::type_error(format!(
             "字段 '{}.{}' 类型不匹配：{}",
@@ -482,12 +702,139 @@ impl Runtime {
     }
 
     pub(crate) fn eval_expr(&mut self, expr: &Expr, env: &Env) -> Result<Value, RuntimeError> {
-        self.eval_expr_inner(expr, env)
+        // Allocation-free fast path for the two most frequent expression nodes
+        // in loop bodies (literals and variable reads). Semantics and error spans
+        // match the general work-stack evaluator below.
+        match expr {
+            Expr::Literal(lit, _) => {
+                return Ok(match lit {
+                    Literal::Null => Value::Null,
+                    Literal::Bool(b) => Value::Bool(*b),
+                    Literal::Int(i) => Value::Int(*i),
+                    Literal::Float(f) => Value::Float(*f),
+                    Literal::Text(s) => Value::text(s.clone()),
+                });
+            }
+            Expr::Var(name, span) if name != "super" => {
+                let v = if let Some(v) = env_get(env, name) {
+                    Some(v)
+                } else if name == "status" {
+                    Some(Value::Int(self.session.last_status as i64))
+                } else if name == "last_job" {
+                    Some(match &self.session.last_job {
+                        Some(j) => Value::Job(j.clone()),
+                        None => Value::Null,
+                    })
+                } else {
+                    None
+                };
+                return match v {
+                    Some(v) => Ok(v),
+                    None => Err(RuntimeError::new(format!("未定义变量 '{}'", name)))
+                        .map_err(|e| self.note_location(e, Some(*span))),
+                };
+            }
+            Expr::Binary(left, op, right, span)
+                if matches!(**left, Expr::Literal(_, _) | Expr::Var(_, _))
+                    && matches!(**right, Expr::Literal(_, _) | Expr::Var(_, _)) =>
+            {
+                let l = self.eval_expr(left, env)?;
+                let r = self.eval_expr(right, env)?;
+                return eval_binary_values(l, *op, r)
+                    .map_err(|e| self.note_location(e, Some(*span)));
+            }
+            _ => {}
+        }
+        self.eval_expr_stack(expr, env)
             .map_err(|e| self.note_location(e, Some(expr.span())))
     }
 
-    fn eval_expr_inner(&mut self, expr: &Expr, env: &Env) -> Result<Value, RuntimeError> {
-        match expr {
+    /// Explicit work-stack expression evaluator.
+    ///
+    /// The expression tree is walked with an in-memory task stack instead of
+    /// Rust-level recursion, so a deep left- or right-associative operator
+    /// chain (tens/hundreds of thousands of binary nodes) does not grow the
+    /// native interpreter stack.  Evaluation order, short-circuit semantics,
+    /// type errors and i64 wrapping are kept identical to the previous
+    /// recursive walk.
+    fn eval_expr_stack<'a>(
+        &mut self,
+        root: &'a Expr,
+        env: &Env,
+    ) -> Result<Value, RuntimeError> {
+        let mut tasks: Vec<Task<'a>> = Vec::new();
+        let mut values: Vec<Value> = Vec::new();
+        tasks.push(Task::Eval(root));
+        while let Some(task) = tasks.pop() {
+            match task {
+                Task::Eval(e) => {
+                    self.eval_expr_push(e, env, &mut tasks, &mut values)?;
+                }
+                Task::AfterMember { member, span } => {
+                    let recv = values.pop().expect("member receiver on value stack");
+                    match self.auto_member(&recv, member, env) {
+                        Ok(v) => values.push(v),
+                        Err(mut e) => {
+                            // Keep the inner diagnostic's more precise span and
+                            // stack; the enclosing location is attached through
+                            // `note_location` only when the inner error has none.
+                            e.note_location(Some(span), self.current_file.clone());
+                            return Err(e);
+                        }
+                    }
+                }
+                Task::AfterUnary { op, span } => {
+                    let v = values.pop().expect("unary operand on value stack");
+                    values.push(eval_unary(op, v, span)?);
+                }
+                Task::AfterBinLeft { right, op } => {
+                    let left = values.last().expect("binary left on value stack");
+                    match op {
+                        BinOp::And => {
+                            let lb = expect_bool(left, "and 左操作数")?;
+                            if !lb {
+                                values.pop();
+                                values.push(Value::Bool(false));
+                            } else {
+                                tasks.push(Task::AfterBinCombine { op });
+                                tasks.push(Task::Eval(right));
+                            }
+                        }
+                        BinOp::Or => {
+                            let lb = expect_bool(left, "or 左操作数")?;
+                            if lb {
+                                values.pop();
+                                values.push(Value::Bool(true));
+                            } else {
+                                tasks.push(Task::AfterBinCombine { op });
+                                tasks.push(Task::Eval(right));
+                            }
+                        }
+                        _ => {
+                            tasks.push(Task::AfterBinCombine { op });
+                            tasks.push(Task::Eval(right));
+                        }
+                    }
+                }
+                Task::AfterBinCombine { op } => {
+                    let r = values.pop().expect("binary right on value stack");
+                    let l = values.pop().expect("binary left on value stack");
+                    values.push(eval_binary_values(l, op, r)?);
+                }
+            }
+        }
+        Ok(values.pop().expect("evaluated expression on value stack"))
+    }
+
+    fn eval_expr_push<'a>(
+        &mut self,
+        e: &'a Expr,
+        env: &Env,
+        tasks: &mut Vec<Task<'a>>,
+        values: &mut Vec<Value>,
+    ) -> Result<(), RuntimeError> {
+        let span = e.span();
+        let outcome: Result<Value, RuntimeError> = match e {
             Expr::Literal(lit, _) => Ok(match lit {
                 Literal::Null => Value::Null,
                 Literal::Bool(b) => Value::Bool(*b),
@@ -496,58 +843,58 @@ impl Runtime {
                 Literal::Text(s) => Value::text(s.clone()),
             }),
             Expr::Var(name, _span) => {
-                if let Some(v) = env_get(env, name) {
-                    return Ok(v);
-                }
-                if name == "status" {
-                    return Ok(Value::Int(self.session.last_status as i64));
-                }
-                if name == "last_job" {
-                    return Ok(match &self.session.last_job {
+                if name == "super" {
+                    match &self.current_method_class {
+                        Some(owner) => {
+                            // `super` stays bound to the receiver object; the
+                            // ancestor lookup uses the method's declaring class,
+                            // not the object's dynamic type.
+                            match &self.current_self {
+                                Some(Value::Object(_)) => {}
+                                _ => {
+                                    return Err(RuntimeError::new(
+                                        "super 只能出现在类方法内部",
+                                    ))
+                                }
+                            }
+                            let parent = owner.parent.clone().ok_or_else(|| {
+                                RuntimeError::new("当前类没有父类，不能使用 super")
+                            })?;
+                            Ok(Value::Class(parent))
+                        }
+                        None => Err(RuntimeError::new("super 只能出现在类方法内部")),
+                    }
+                } else if let Some(v) = env_get(env, name) {
+                    Ok(v)
+                } else if name == "status" {
+                    Ok(Value::Int(self.session.last_status as i64))
+                } else if name == "last_job" {
+                    Ok(match &self.session.last_job {
                         Some(j) => Value::Job(j.clone()),
                         None => Value::Null,
-                    });
+                    })
+                } else {
+                    // The location is recorded on the structured diagnostic and
+                    // printed once by the renderer; do not embed another
+                    // `line:col:` prefix in the catch-visible message.
+                    Err(RuntimeError::new(format!("未定义变量 '{}'", name)))
                 }
-                // The location is recorded on the structured diagnostic and
-                // printed once by the renderer; do not embed another
-                // `line:col:` prefix in the catch-visible message.
-                Err(RuntimeError::new(format!("未定义变量 '{}'", name)))
             }
             Expr::Member(base, member, span) => {
-                let recv = self.eval_expr(base, env)?;
-                match self.auto_member(&recv, member, env) {
-                    Ok(v) => Ok(v),
-                    Err(mut e) => {
-                        // Keep the inner diagnostic's more precise span and
-                        // stack; the enclosing location is attached through
-                        // `note_location` only when the inner error has none.
-                        e.note_location(Some(*span), self.current_file.clone());
-                        Err(e)
-                    }
-                }
+                tasks.push(Task::AfterMember { member, span: *span });
+                tasks.push(Task::Eval(base));
+                return Ok(());
             }
-            Expr::Unary(op, inner, _) => {
-                let v = self.eval_expr(inner, env)?;
-                match op {
-                    UnaryOp::Not => Ok(Value::Bool(!expect_bool(&v, "not 操作数")?)),
-                    UnaryOp::Neg => match v {
-                        Value::Int(i) => Ok(Value::Int(i.wrapping_neg())),
-                        Value::Float(f) => Ok(Value::Float(-f)),
-                        other => Err(RuntimeError::type_error(format!(
-                            "一元 '-' 只作用于 Int/Float，实际为 {}",
-                            other.type_name()
-                        ))),
-                    },
-                    UnaryOp::Pos => match v {
-                        Value::Int(_) | Value::Float(_) => Ok(v),
-                        other => Err(RuntimeError::type_error(format!(
-                            "一元 '+' 只作用于 Int/Float，实际为 {}",
-                            other.type_name()
-                        ))),
-                    },
-                }
+            Expr::Unary(op, inner, span) => {
+                tasks.push(Task::AfterUnary { op: *op, span: *span });
+                tasks.push(Task::Eval(inner));
+                return Ok(());
             }
-            Expr::Binary(left, op, right, _) => self.eval_binary(left, *op, right, env),
+            Expr::Binary(left, op, right, _) => {
+                tasks.push(Task::AfterBinLeft { right, op: *op });
+                tasks.push(Task::Eval(left));
+                return Ok(());
+            }
             Expr::CommandSubst(line, _) => {
                 let out = self.execute_command_line_capture(line, env)?;
                 if out.code != 0 {
@@ -576,111 +923,28 @@ impl Runtime {
                 let out = self.execute_pipeline_mode(pipe, false, env)?;
                 Ok(out.last_value.unwrap_or(Value::Null))
             }
-        }
-    }
-
-    fn eval_binary(
-        &mut self,
-        left: &Expr,
-        op: BinOp,
-        right: &Expr,
-        env: &Env,
-    ) -> Result<Value, RuntimeError> {
-        match op {
-            BinOp::And => {
-                let l = self.eval_expr(left, env)?;
-                let lb = expect_bool(&l, "and 左操作数")?;
-                if !lb {
-                    return Ok(Value::Bool(false));
-                }
-                let r = self.eval_expr(right, env)?;
-                Ok(Value::Bool(expect_bool(&r, "and 右操作数")?))
+            Expr::Await(inner, _) => {
+                let target = self.eval_expr(inner, env)?;
+                let handle = match &target {
+                    Value::Future(h) => h.task,
+                    other => {
+                        return Err(RuntimeError::type_error(format!(
+                            "await 只能作用于 Future，得到 {}",
+                            other.type_name()
+                        )));
+                    }
+                };
+                Ok(self.await_future(handle)?)
             }
-            BinOp::Or => {
-                let l = self.eval_expr(left, env)?;
-                let lb = expect_bool(&l, "or 左操作数")?;
-                if lb {
-                    return Ok(Value::Bool(true));
-                }
-                let r = self.eval_expr(right, env)?;
-                Ok(Value::Bool(expect_bool(&r, "or 右操作数")?))
-            }
-            _ => {
-                let l = self.eval_expr(left, env)?;
-                let r = self.eval_expr(right, env)?;
-                match op {
-                    BinOp::Add => match (&l, &r) {
-                        (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a.wrapping_add(*b))),
-                        (Value::Float(a), Value::Float(b)) => Ok(Value::Float(a + b)),
-                        (Value::Text(a), Value::Text(b)) => Ok(Value::text(format!("{}{}", a, b))),
-                        _ => Err(RuntimeError::type_error(format!(
-                            "+ 只支持 Int+Int、Float+Float、Text+Text，实际为 {}+{}",
-                            l.type_name(),
-                            r.type_name()
-                        ))),
-                    },
-                    BinOp::Sub => num_op(&l, &r, "-", |a, b| a.wrapping_sub(b), |a, b| a - b),
-                    BinOp::Mul => num_op(&l, &r, "*", |a, b| a.wrapping_mul(b), |a, b| a * b),
-                    BinOp::Div => match (&l, &r) {
-                        (Value::Int(a), Value::Int(b)) => {
-                            if *b == 0 {
-                                Err(RuntimeError::new("除零错误：Int 除法不能除以 0"))
-                            } else {
-                                Ok(Value::Int(a.wrapping_div(*b)))
-                            }
-                        }
-                        (Value::Float(a), Value::Float(b)) => {
-                            if *b == 0.0 {
-                                Err(RuntimeError::new("除零错误：Float 除法不能除以 0.0"))
-                            } else {
-                                Ok(Value::Float(a / b))
-                            }
-                        }
-                        _ => Err(RuntimeError::type_error(format!(
-                            "/ 只支持 Int/Int 或 Float/Float，实际为 {}/{}",
-                            l.type_name(),
-                            r.type_name()
-                        ))),
-                    },
-                    BinOp::Mod => match (&l, &r) {
-                        (Value::Int(a), Value::Int(b)) => {
-                            if *b == 0 {
-                                Err(RuntimeError::new("除零错误：取余不能除以 0"))
-                            } else {
-                                Ok(Value::Int(a.wrapping_rem(*b)))
-                            }
-                        }
-                        (Value::Float(a), Value::Float(b)) => {
-                            if *b == 0.0 {
-                                Err(RuntimeError::new("除零错误：取余不能除以 0.0"))
-                            } else {
-                                Ok(Value::Float(a % b))
-                            }
-                        }
-                        _ => Err(RuntimeError::type_error(format!(
-                            "% 只支持 Int/Int 或 Float/Float，实际为 {}/{}",
-                            l.type_name(),
-                            r.type_name()
-                        ))),
-                    },
-                    BinOp::Eq => Ok(Value::Bool(value_eq(&l, &r)?)),
-                    BinOp::Ne => Ok(Value::Bool(!value_eq(&l, &r)?)),
-                    BinOp::Lt => Ok(Value::Bool(
-                        value_compare(&l, &r)? == std::cmp::Ordering::Less,
-                    )),
-                    BinOp::Gt => Ok(Value::Bool(
-                        value_compare(&l, &r)? == std::cmp::Ordering::Greater,
-                    )),
-                    BinOp::Le => Ok(Value::Bool(
-                        value_compare(&l, &r)? != std::cmp::Ordering::Greater,
-                    )),
-                    BinOp::Ge => Ok(Value::Bool(
-                        value_compare(&l, &r)? != std::cmp::Ordering::Less,
-                    )),
-                    BinOp::And | BinOp::Or => unreachable!(),
-                }
+        };
+        match outcome {
+            Ok(v) => values.push(v),
+            Err(err) => {
+                let err = self.note_location(err, Some(span));
+                return Err(err);
             }
         }
+        Ok(())
     }
 
     pub(crate) fn auto_member(
@@ -690,25 +954,26 @@ impl Runtime {
         env: &Env,
     ) -> Result<Value, RuntimeError> {
         match recv {
+            Value::Future(_) => match member {
+                "cancel" => self.call_member_value(recv, member, Vec::new(), env),
+                other => Err(RuntimeError::new(format!(
+                    "Future 没有成员 '{}'（可用：cancel）",
+                    other
+                ))),
+            },
             Value::Object(o) => {
-                let (has_field, method_def) = {
+                let (has_field, method) = {
                     let obj = o.borrow();
                     let has_field = obj.fields.contains_key(member);
-                    let method = obj
-                        .class
-                        .def
-                        .methods
-                        .iter()
-                        .find(|m| m.name == member)
-                        .cloned();
+                    let method = find_method_chain(&obj.class, member)?;
                     (has_field, method)
                 };
                 if has_field {
                     let v = o.borrow().fields.get(member).cloned().unwrap();
                     return Ok(v);
                 }
-                if let Some(m) = method_def {
-                    return self.call_class_method(o, &m, Vec::new(), env);
+                if let Some((owner, m)) = method {
+                    return self.call_class_method(o, &owner, &m, Vec::new(), env);
                 }
                 Err(RuntimeError::new(format!(
                     "类 '{}' 的实例没有字段或方法 '{}'",
@@ -716,6 +981,7 @@ impl Runtime {
                     member
                 )))
             }
+            Value::Class(c) => self.call_super_method(c, member, Vec::new(), env),
             Value::Module(m) => match module_get(m, member) {
                 Some(Value::Function(f)) if f.def.params.is_empty() => {
                     self.call_function(&f, Vec::new(), None, env)
@@ -729,11 +995,25 @@ impl Runtime {
                     m.name, member
                 ))),
             },
-            Value::EnumDef(d) => match d.variants.iter().find(|v| *v == member) {
-                Some(_) => Ok(Value::Enum(Rc::new(EnumValue {
-                    enum_name: d.name.clone(),
-                    variant: member.to_string(),
-                }))),
+            Value::EnumDef(d) => match d.variants.iter().position(|v| *v == member) {
+                Some(idx) => {
+                    let params = &d.params[idx];
+                    if !params.is_empty() {
+                        return Err(RuntimeError::new(format!(
+                            "枚举变体 '{}.{}' 带关联值（需要 {} 个参数），请以构造形式传参",
+                            d.name,
+                            member,
+                            params.len()
+                        )));
+                    }
+                    let v = Value::Enum(Rc::new(EnumValue {
+                        enum_name: d.name.clone(),
+                        variant: member.to_string(),
+                        payload: Vec::new(),
+                    }));
+                    crate::gc::register_value(&v);
+                    Ok(v)
+                }
                 None => Err(RuntimeError::new(format!(
                     "枚举 '{}' 没有变体 '{}'（可用：{}）",
                     d.name,
@@ -834,17 +1114,23 @@ impl Runtime {
         env: &Env,
     ) -> Result<Value, RuntimeError> {
         match recv {
+            Value::Future(h) => match member {
+                "cancel" => {
+                    if !args.is_empty() {
+                        return Err(RuntimeError::new("Future.cancel 不需要参数"));
+                    }
+                    let ok = self.async_cancel_bool(h.task)?;
+                    Ok(Value::Bool(ok))
+                }
+                other => Err(RuntimeError::new(format!(
+                    "Future 没有方法 '{}'（可用：cancel）",
+                    other
+                ))),
+            },
             Value::Object(o) => {
-                let method = o
-                    .borrow()
-                    .class
-                    .def
-                    .methods
-                    .iter()
-                    .find(|m| m.name == member)
-                    .cloned();
+                let method = find_method_chain(&o.borrow().class, member)?;
                 match method {
-                    Some(m) => self.call_class_method(o, &m, args, env),
+                    Some((owner, m)) => self.call_class_method(o, &owner, &m, args, env),
                     None => Err(RuntimeError::new(format!(
                         "类 '{}' 没有方法 '{}'",
                         o.borrow().class.def.name,
@@ -852,6 +1138,7 @@ impl Runtime {
                     ))),
                 }
             }
+            Value::Class(c) => self.call_super_method(c, member, args, env),
             Value::Module(m) => {
                 let val = module_get(m, member);
                 match val {
@@ -863,6 +1150,34 @@ impl Runtime {
                         m.name, member
                     ))),
                 }
+            }
+            Value::EnumDef(d) => {
+                let Some(idx) = d.variants.iter().position(|v| *v == member) else {
+                    return Err(RuntimeError::new(format!(
+                        "枚举 '{}' 没有变体 '{}'（可用：{}）",
+                        d.name,
+                        member,
+                        d.variants.join(", ")
+                    )));
+                };
+                let params = &d.params[idx];
+                if params.len() != args.len() {
+                    return Err(RuntimeError::new(format!(
+                        "枚举变体 '{}.{}' 需要 {} 个关联值，实际传入 {} 个",
+                        d.name,
+                        member,
+                        params.len(),
+                        args.len()
+                    )));
+                }
+                let payload: Vec<Value> = args.into_iter().map(|a| a.value).collect();
+                let v = Value::Enum(Rc::new(EnumValue {
+                    enum_name: d.name.clone(),
+                    variant: member.to_string(),
+                    payload,
+                }));
+                crate::gc::register_value(&v);
+                Ok(v)
             }
             Value::Text(_) => self.native_text_method(recv, member, args),
             Value::List(_) | Value::Map(_) | Value::Bytes(_) => {
@@ -942,18 +1257,48 @@ impl Runtime {
     pub(crate) fn call_class_method(
         &mut self,
         obj: &Rc<RefCell<ObjectInstance>>,
+        owner: &Rc<ClassValue>,
         method: &FunctionDef,
         args: Vec<CmdArg>,
         caller_env: &Env,
     ) -> Result<Value, RuntimeError> {
-        let class = obj.borrow().class.clone();
         let fv = Rc::new(FunctionValue {
-            def: method.clone(),
-            closure: class.closure.clone(),
+            def: crate::ast_clone::clone_function_def(method),
+            closure: owner.closure.clone(),
         });
         let fv_val = Value::Function(fv.clone());
         crate::gc::register_value(&fv_val);
-        self.call_function_method(&fv, args, Some(Value::Object(obj.clone())), caller_env)
+        let prev_method_class = self.current_method_class.clone();
+        self.current_method_class = Some(owner.clone());
+        let res = self.call_function_method(&fv, args, Some(Value::Object(obj.clone())), caller_env);
+        self.current_method_class = prev_method_class;
+        res
+    }
+
+    /// Invoke a method reached through `super.method` (or any class-chain owner)
+    /// with the original receiver as `self`.
+    fn call_super_method(
+        &mut self,
+        class: &Rc<ClassValue>,
+        member: &str,
+        args: Vec<CmdArg>,
+        env: &Env,
+    ) -> Result<Value, RuntimeError> {
+        let Some((owner, m)) = find_method_chain(class, member)? else {
+            return Err(RuntimeError::new(format!(
+                "类 '{}' 的父类链上没有方法 '{}'",
+                class.def.name, member
+            )));
+        };
+        let self_val = self
+            .current_self
+            .clone()
+            .ok_or_else(|| RuntimeError::new("super 只能出现在类方法内部"))?;
+        let obj = match &self_val {
+            Value::Object(o) => o.clone(),
+            _ => return Err(RuntimeError::new("super 只能出现在类方法内部")),
+        };
+        self.call_class_method(&obj, &owner, &m, args, env)
     }
 
     pub(crate) fn construct_class(
@@ -968,79 +1313,127 @@ impl Runtime {
         }));
         let obj_val = Value::Object(obj.clone());
         crate::gc::register_value(&obj_val);
-        if let Some(ctr) = &cls.def.constructor {
-            let call_env = new_env(Some(cls.closure.clone()));
-            env_define(
-                &call_env,
-                "self",
-                Value::Object(obj.clone()),
-                false,
-                false,
-                BindingKind::SelfVal,
-                None,
-            )?;
-            self.bind_params(&ctr.params, args, &call_env, caller_env, &cls.def.name)?;
-            self.call_depth += 1;
-            if self.call_depth > 512 {
+        // Inherited constructors: a class without its own constructor falls back
+        // to the nearest ancestor on the chain that declares one.  Cross-file
+        // parents are not flattened by the front end, so the runtime resolves
+        // the chain here.  Field declarations are likewise collected along the
+        // whole chain.
+        let chain = ancestor_chain(cls)?;
+        let ctor_owner = chain
+            .iter()
+            .find(|c| c.def.constructor.is_some())
+            .cloned();
+        match ctor_owner {
+            Some(owner) => {
+                let ctr = owner
+                    .def
+                    .constructor
+                    .as_ref()
+                    .expect("constructor presence checked above");
+                let call_env = new_env(Some(owner.closure.clone()));
+                env_define(
+                    &call_env,
+                    "self",
+                    Value::Object(obj.clone()),
+                    false,
+                    false,
+                    BindingKind::SelfVal,
+                    None,
+                )?;
+                self.bind_params(
+                    &ctr.params,
+                    args,
+                    &call_env,
+                    caller_env,
+                    &owner.def.name,
+                    &owner.def.type_params,
+                )?;
+                self.call_depth += 1;
+                if self.call_depth > 512 {
+                    self.call_depth -= 1;
+                    return Err(RuntimeError::new("递归/调用深度超过 512"));
+                }
+                self.active_envs.push(call_env.clone());
+                let frame = StackFrame {
+                    function: format!("new {}", owner.def.name),
+                    file: self.current_file.clone(),
+                    span: ctr.span,
+                    is_method: true,
+                };
+                self.diag_push(frame.clone());
+                self.obs_call(
+                    &format!("new {}", owner.def.name),
+                    ctr.span.line,
+                    ctr.span.col,
+                );
+                let prev_method_class = self.current_method_class.clone();
+                self.current_method_class = Some(owner.clone());
+                let flow = exec_statements(self, &ctr.body.stmts, &call_env);
+                self.current_method_class = prev_method_class;
+                self.active_envs.pop();
+                self.diag_pop();
+                self.obs_return(&format!("new {}", owner.def.name));
                 self.call_depth -= 1;
-                return Err(RuntimeError::new("递归/调用深度超过 512"));
-            }
-            self.active_envs.push(call_env.clone());
-            let frame = StackFrame {
-                function: format!("new {}", cls.def.name),
-                file: self.current_file.clone(),
-                span: ctr.span,
-                is_method: true,
-            };
-            self.diag_push(frame);
-            let flow = exec_statements(self, &ctr.body.stmts, &call_env);
-            self.active_envs.pop();
-            let stack_snap = self.diag_snapshot();
-            self.diag_pop();
-            self.call_depth -= 1;
-            let frames: Vec<StackFrame> = stack_snap.into_iter().rev().collect();
-            let flow = flow.map_err(|e| self.attach_stack(e, frames))?;
-            match flow {
-                Flow::Normal => {}
-                Flow::Return(_) => {}
-                Flow::Exit(_) => {}
-                Flow::Break | Flow::Continue => {
-                    return Err(RuntimeError::new("constructor 内不能使用 break/continue"));
+                // Defer the stack snapshot to the error path; successful
+                // constructor calls no longer clone the frame stack per call.
+                let frames: Vec<StackFrame> = match flow {
+                    Ok(_) => Vec::new(),
+                    Err(_) => {
+                        let mut s = self.diag_snapshot();
+                        s.push(frame);
+                        s.into_iter().rev().collect()
+                    }
+                };
+                let flow = flow.map_err(|e| self.attach_stack(e, frames))?;
+                match flow {
+                    Flow::Normal => {}
+                    Flow::Return(_) => {}
+                    Flow::Exit(_) => {}
+                    Flow::Break | Flow::Continue => {
+                        return Err(RuntimeError::new("constructor 内不能使用 break/continue"));
+                    }
+                }
+                if self.pending_exit.is_some() {
+                    return Ok(Value::Object(obj));
+                }
+                let missing: Vec<String> = {
+                    let o = obj.borrow();
+                    chain
+                        .iter()
+                        .flat_map(|c| c.def.fields.iter())
+                        .filter(|f| !o.fields.contains_key(&f.name))
+                        .map(|f| f.name.clone())
+                        .collect()
+                };
+                if !missing.is_empty() {
+                    return Err(RuntimeError::new(format!(
+                        "类 '{}' 的 constructor 没有初始化字段：{}",
+                        cls.def.name,
+                        missing.join(", ")
+                    )));
                 }
             }
-            if self.pending_exit.is_some() {
-                return Ok(Value::Object(obj));
-            }
-            let missing: Vec<String> = {
-                let o = obj.borrow();
-                cls.def
-                    .fields
+            None => {
+                let chain_fields: Vec<&str> = chain
                     .iter()
-                    .filter(|f| !o.fields.contains_key(&f.name))
-                    .map(|f| f.name.clone())
-                    .collect()
-            };
-            if !missing.is_empty() {
-                return Err(RuntimeError::new(format!(
-                    "类 '{}' 的 constructor 没有初始化字段：{}",
-                    cls.def.name,
-                    missing.join(", ")
-                )));
-            }
-        } else {
-            if !cls.def.fields.is_empty() {
-                let names: Vec<String> = cls.def.fields.iter().map(|f| f.name.clone()).collect();
-                return Err(RuntimeError::new(format!(
-                    "类 '{}' 声明了字段（{}）但没有 constructor，无法初始化",
-                    cls.def.name,
-                    names.join(", ")
-                )));
-            }
-            if !args.is_empty() {
-                return Err(RuntimeError::new(format!(
-                    "类 '{}' 没有 constructor，不接受参数",
-                    cls.def.name
-                )));
+                    .flat_map(|c| c.def.fields.iter())
+                    .map(|f| f.name.as_str())
+                    .collect();
+                if !chain_fields.is_empty() {
+                    let names: Vec<String> =
+                        chain_fields.iter().map(|s| s.to_string()).collect();
+                    return Err(RuntimeError::new(format!(
+                        "类 '{}' 声明了字段（{}）但没有 constructor，无法初始化",
+                        cls.def.name,
+                        names.join(", ")
+                    )));
+                }
+                if !args.is_empty() {
+                    return Err(RuntimeError::new(format!(
+                        "类 '{}' 没有 constructor，不接受参数",
+                        cls.def.name
+                    )));
+                }
             }
         }
         Ok(Value::Object(obj))
@@ -1054,6 +1447,18 @@ impl Runtime {
         caller_env: &Env,
     ) -> Result<Value, RuntimeError> {
         self.call_function_inner(fv, args, self_val, caller_env, false)
+    }
+
+    /// Inline execution used by the async task runner; bypasses the async
+    /// spawn guard so a queued body runs to completion instead of re-spawning.
+    pub(crate) fn call_sync_body(
+        &mut self,
+        fv: &Rc<FunctionValue>,
+        args: Vec<CmdArg>,
+        self_val: Option<Value>,
+        caller_env: &Env,
+    ) -> Result<Value, RuntimeError> {
+        self.call_function_body(fv, args, self_val, caller_env, false)
     }
 
     pub(crate) fn call_function_method(
@@ -1074,6 +1479,25 @@ impl Runtime {
         caller_env: &Env,
         is_method: bool,
     ) -> Result<Value, RuntimeError> {
+        // `async function` calls do not run inline: the body becomes a
+        // cooperative task and the Future handle is returned immediately.
+        if fv.def.is_async {
+            return self.async_spawn_call(fv, args, self_val, caller_env);
+        }
+        self.call_function_body(fv, args, self_val, caller_env, is_method)
+    }
+
+    /// Execute a function body inline, without the `async function` spawn guard.
+    /// Used by the cooperative task runner so a queued async body does not
+    /// re-spawn itself.
+    fn call_function_body(
+        &mut self,
+        fv: &Rc<FunctionValue>,
+        args: Vec<CmdArg>,
+        self_val: Option<Value>,
+        caller_env: &Env,
+        is_method: bool,
+    ) -> Result<Value, RuntimeError> {
         self.call_depth += 1;
         if self.call_depth > 512 {
             self.call_depth -= 1;
@@ -1085,9 +1509,12 @@ impl Runtime {
             span: fv.def.span,
             is_method,
         };
-        self.diag_push(frame);
+        self.diag_push(frame.clone());
+        self.obs_call(&fv.def.name, fv.def.span.line, fv.def.span.col);
         let call_env = new_env(Some(fv.closure.clone()));
         self.active_envs.push(call_env.clone());
+        let prev_self = self.current_self.clone();
+        self.current_self = self_val.clone();
         let result = (|| -> Result<Value, RuntimeError> {
             if let Some(sv) = self_val {
                 env_define(
@@ -1100,7 +1527,7 @@ impl Runtime {
                     None,
                 )?;
             }
-            self.bind_params(&fv.def.params, args, &call_env, caller_env, &fv.def.name)?;
+            self.bind_params(&fv.def.params, args, &call_env, caller_env, &fv.def.name, &fv.def.type_params)?;
             let flow = exec_statements(self, &fv.def.body.stmts, &call_env)?;
             // `exit` inside a function terminates the whole program; it must
             // not trip the declared return type check with a synthetic Null.
@@ -1119,20 +1546,36 @@ impl Runtime {
                 Flow::Exit(_) => Value::Null,
             };
             if let Some(ty) = &fv.def.returns {
-                check_type(&ret, ty).map_err(|m| {
-                    RuntimeError::type_error(format!(
-                        "函数 '{}' 声明返回 {}：{}",
-                        fv.def.name, ty, m
-                    ))
-                })?;
+                let is_generic = fv.def.type_params.iter().any(|tp| &tp.name == ty);
+                if !is_generic {
+                    check_type(&ret, ty).map_err(|m| {
+                        RuntimeError::type_error(format!(
+                            "函数 '{}' 声明返回 {}：{}",
+                            fv.def.name, ty, m
+                        ))
+                    })?;
+                }
             }
             Ok(ret)
         })();
         self.active_envs.pop();
-        let stack_snap = self.diag_snapshot();
+        self.current_self = prev_self;
         self.diag_pop();
+        self.obs_return(&fv.def.name);
         self.call_depth -= 1;
-        let frames: Vec<StackFrame> = stack_snap.into_iter().rev().collect();
+        // The diagnostic stack snapshot is only consumed when the call body
+        // returned an error; cloning every frame (name/file strings) on the
+        // hot path of every successful call was pure overhead.  Reconstruct
+        // the same pre-pop snapshot on error: outer frames still on the
+        // stack, then the just-popped current frame, reversed top-first.
+        let frames: Vec<StackFrame> = match result {
+            Ok(_) => Vec::new(),
+            Err(_) => {
+                let mut s = self.diag_snapshot();
+                s.push(frame);
+                s.into_iter().rev().collect()
+            }
+        };
         result.map_err(|e| self.attach_stack(e, frames))
     }
 
@@ -1143,6 +1586,7 @@ impl Runtime {
         call_env: &Env,
         caller_env: &Env,
         name: &str,
+        type_params: &[GenericParam],
     ) -> Result<(), RuntimeError> {
         if args.len() != params.len() {
             return Err(RuntimeError::new(format!(
@@ -1157,7 +1601,10 @@ impl Runtime {
             let bare_number = arg.bare_number;
             let mut val = arg.value;
             if let Some(ty) = &p.ty {
-                if let Err(first_err) = check_type(&val, ty) {
+                let is_generic = type_params.iter().any(|tp| &tp.name == ty);
+                if is_generic {
+                    // 擦除式泛型：类型参数形参跳过具体类型匹配。
+                } else if let Err(first_err) = check_type(&val, ty) {
                     let mut fixed = false;
                     if let (Some(nk), Value::Text(t)) = (bare_number, &val) {
                         match (ty.as_str(), nk) {
@@ -1429,6 +1876,115 @@ impl Runtime {
                 member
             ))),
         }
+    }
+}
+
+/// Task pushed onto the explicit expression evaluator work stack.
+enum Task<'a> {
+    Eval(&'a Expr),
+    AfterMember { member: &'a str, span: Span },
+    AfterUnary { op: UnaryOp, span: Span },
+    AfterBinLeft { right: &'a Expr, op: BinOp },
+    AfterBinCombine { op: BinOp },
+}
+
+fn eval_unary(op: UnaryOp, v: Value, _span: Span) -> Result<Value, RuntimeError> {
+    match op {
+        UnaryOp::Not => Ok(Value::Bool(!expect_bool(&v, "not 操作数")?)),
+        UnaryOp::Neg => match v {
+            Value::Int(i) => Ok(Value::Int(i.wrapping_neg())),
+            Value::Float(f) => Ok(Value::Float(-f)),
+            other => Err(RuntimeError::type_error(format!(
+                "一元 '-' 只作用于 Int/Float，实际为 {}",
+                other.type_name()
+            ))),
+        },
+        UnaryOp::Pos => match v {
+            Value::Int(_) | Value::Float(_) => Ok(v),
+            other => Err(RuntimeError::type_error(format!(
+                "一元 '+' 只作用于 Int/Float，实际为 {}",
+                other.type_name()
+            ))),
+        },
+    }
+}
+
+fn eval_binary_values(l: Value, op: BinOp, r: Value) -> Result<Value, RuntimeError> {
+    match op {
+        BinOp::And => Ok(Value::Bool(
+            expect_bool(&l, "and 左操作数")? && expect_bool(&r, "and 右操作数")?,
+        )),
+        BinOp::Or => Ok(Value::Bool(
+            expect_bool(&l, "or 左操作数")? || expect_bool(&r, "or 右操作数")?,
+        )),
+        BinOp::Add => match (&l, &r) {
+            (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a.wrapping_add(*b))),
+            (Value::Float(a), Value::Float(b)) => Ok(Value::Float(a + b)),
+            (Value::Text(a), Value::Text(b)) => Ok(Value::text(format!("{}{}", a, b))),
+            _ => Err(RuntimeError::type_error(format!(
+                "+ 只支持 Int+Int、Float+Float、Text+Text，实际为 {}+{}",
+                l.type_name(),
+                r.type_name()
+            ))),
+        },
+        BinOp::Sub => num_op(&l, &r, "-", |a, b| a.wrapping_sub(b), |a, b| a - b),
+        BinOp::Mul => num_op(&l, &r, "*", |a, b| a.wrapping_mul(b), |a, b| a * b),
+        BinOp::Div => match (&l, &r) {
+            (Value::Int(a), Value::Int(b)) => {
+                if *b == 0 {
+                    Err(RuntimeError::new("除零错误：Int 除法不能除以 0"))
+                } else {
+                    Ok(Value::Int(a.wrapping_div(*b)))
+                }
+            }
+            (Value::Float(a), Value::Float(b)) => {
+                if *b == 0.0 {
+                    Err(RuntimeError::new("除零错误：Float 除法不能除以 0.0"))
+                } else {
+                    Ok(Value::Float(a / b))
+                }
+            }
+            _ => Err(RuntimeError::type_error(format!(
+                "/ 只支持 Int/Int 或 Float/Float，实际为 {}/{}",
+                l.type_name(),
+                r.type_name()
+            ))),
+        },
+        BinOp::Mod => match (&l, &r) {
+            (Value::Int(a), Value::Int(b)) => {
+                if *b == 0 {
+                    Err(RuntimeError::new("除零错误：取余不能除以 0"))
+                } else {
+                    Ok(Value::Int(a.wrapping_rem(*b)))
+                }
+            }
+            (Value::Float(a), Value::Float(b)) => {
+                if *b == 0.0 {
+                    Err(RuntimeError::new("除零错误：取余不能除以 0.0"))
+                } else {
+                    Ok(Value::Float(a % b))
+                }
+            }
+            _ => Err(RuntimeError::type_error(format!(
+                "% 只支持 Int/Int 或 Float/Float，实际为 {}/{}",
+                l.type_name(),
+                r.type_name()
+            ))),
+        },
+        BinOp::Eq => Ok(Value::Bool(value_eq(&l, &r)?)),
+        BinOp::Ne => Ok(Value::Bool(!value_eq(&l, &r)?)),
+        BinOp::Lt => Ok(Value::Bool(
+            value_compare(&l, &r)? == std::cmp::Ordering::Less,
+        )),
+        BinOp::Gt => Ok(Value::Bool(
+            value_compare(&l, &r)? == std::cmp::Ordering::Greater,
+        )),
+        BinOp::Le => Ok(Value::Bool(
+            value_compare(&l, &r)? != std::cmp::Ordering::Greater,
+        )),
+        BinOp::Ge => Ok(Value::Bool(
+            value_compare(&l, &r)? != std::cmp::Ordering::Less,
+        )),
     }
 }
 

@@ -1,0 +1,24 @@
+import std.crawl
+import std.collections
+
+function main {
+    let opts collections.map "timeout_ms" 5000 "max_attempts" 1 "follow_redirects" false "user_agent" "mynux-example/0.1"
+
+    let res crawl.fetch_opts "http://127.0.0.1:8080/" $opts
+    echo "状态: " $res.status
+    echo "标题: " $res.title
+    echo "错误分类: " $res.error_kind
+    echo "错误: " $res.error
+
+    let html "<html><head><title>示例</title></head><body><h1>标题</h1><a href='/a'>A</a><a href='/b'>B</a></body></html>"
+
+    echo "页面标题: " (crawl.title "$html")
+    echo "页面链接: " (crawl.links "$html" "http://127.0.0.1:8080/")
+    echo "h1 文本: " (crawl.select "$html" "h1")
+    echo "锚点 href: " (crawl.select_attr "$html" "a" "href")
+
+    let seeds collections.list "http://127.0.0.1:8080/"
+    let crawl_opts collections.map "max_pages" 5 "same_host_only" true "interval_ms" 100
+    let records crawl.crawl $seeds $crawl_opts
+    echo "编排记录数: " (collections.len $records)
+}

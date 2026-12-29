@@ -46,8 +46,14 @@ find_manifest() {
     printf '%s/manifest.txt' "$(data_dir "$PREFIX")"
     return
   fi
-  for candidate in "$(data_dir "${HOME}/.local")/manifest.txt" \
-                   "$(data_dir /usr/local)/manifest.txt"; do
+  if [ "$SCOPE" = "system" ]; then
+    candidates="$(data_dir /usr/local)/manifest.txt"
+  elif [ "$SCOPE" = "user" ]; then
+    candidates="$(data_dir "${HOME}/.local")/manifest.txt"
+  else
+    candidates="$(data_dir "${HOME}/.local")/manifest.txt $(data_dir /usr/local)/manifest.txt"
+  fi
+  for candidate in $candidates; do
     if [ -f "$candidate" ]; then
       printf '%s' "$candidate"; return
     fi
@@ -88,17 +94,17 @@ strip_managed_block() {
   log "已移除 $rc 中的 Mynux PATH 托管块。"
 }
 printf '%s\n' "$RCS" | while IFS= read -r rc; do
-  [ -n "$rc" ] && strip_managed_block "$rc"
+  if [ -n "$rc" ]; then strip_managed_block "$rc"; fi
 done
 
 # 2) 移除清单记录的文件
 printf '%s\n' "$FILES" | while IFS= read -r f; do
-  [ -n "$f" ] && [ -f "$f" ] && rm -f "$f"
+  if [ -n "$f" ] && [ -f "$f" ]; then rm -f "$f"; fi
 done
 
 # 3) 移除桌面条目
 printf '%s\n' "$DESKTOPS" | while IFS= read -r d; do
-  [ -n "$d" ] && [ -f "$d" ] && rm -f "$d"
+  if [ -n "$d" ] && [ -f "$d" ]; then rm -f "$d"; fi
 done
 
 # 4) 移除 manifest 自身（卸载记录，不属于用户数据）

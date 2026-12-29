@@ -13,7 +13,9 @@ mynux-lexer = { workspace = true }
 mynux-parser = { workspace = true }
 mynux-resolver = { workspace = true }
 mynux-command = { workspace = true }
+mynux-crawl = { workspace = true }
 mynux-runtime = { workspace = true }
 mynux-vm = { workspace = true }
 mynux-native = { workspace = true }
 mynux-tests = { workspace = true }
+mynux-package = { workspace = true }

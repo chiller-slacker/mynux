@@ -1,0 +1,14 @@
+import std.csv
+
+function main {
+    let rows csv.parse "a,b,c"
+    echo "parse:" $rows
+
+    let quoted csv.parse "\"x,y\",\"she said \"\"hi\"\"\""
+    echo "quoted:" $quoted
+
+    echo "empty:" (csv.parse "")
+
+    let back csv.stringify $rows
+    echo "stringify:" $back
+}

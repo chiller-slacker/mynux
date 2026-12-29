@@ -12,6 +12,10 @@ path = "src/lib.rs"
 name = "mynux-native-run"
 path = "src/bin/runner.rs"
 
+[[bin]]
+name = "mynux-aot"
+path = "src/bin/aot.rs"
+
 [dependencies]
 # Layered pipeline: source -> parser -> AST -> mynux-vm bytecode -> this native backend.
 # The native backend lowers VmProgram/Chunk/Op only; it never translates AST straight to machine code.
@@ -22,4 +26,8 @@ cranelift-codegen = "0.139.1"
 cranelift-module = "0.139.1"
 cranelift-jit = "0.139.1"
 cranelift-frontend = "0.139.1"
+# Target triple used to build the codegen ISA per AotTarget. Already in the
+# workspace lockfile (transitive via cranelift-codegen); promoted to a direct
+# dep so the AOT builder can select a non-host target ISA without cfg(target_os).
+target-lexicon = "0.13.6"
 libc = "0.2"

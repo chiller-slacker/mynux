@@ -11,6 +11,14 @@ path = "src/main.rs"
 name = "mynux-perf"
 path = "src/bin/perf.rs"
 
+[[bin]]
+name = "mynux-rt-wave3"
+path = "src/bin/rt_wave3.rs"
+
+[[bin]]
+name = "mynux-vm-wave3"
+path = "src/bin/vm_wave3.rs"
+
 [dependencies]
 mynux-parser = { workspace = true }
 mynux-runtime = { workspace = true }

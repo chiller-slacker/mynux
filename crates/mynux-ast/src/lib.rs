@@ -4,6 +4,8 @@
 //! process objects are stored here.  Every node carries a byte/line/column
 //! span so parser and runtime diagnostics can point back at source.
 
+use std::mem;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Span {
     pub start: usize,
@@ -54,6 +56,24 @@ pub struct Block {
     pub span: Span,
 }
 
+/// Generic type parameter declared on a function or class (wave-3).
+///
+/// Generics are erased at runtime: the parameter names are static-check
+/// metadata only and do not produce runtime types or instructions.
+#[derive(Clone, Debug)]
+pub struct GenericParam {
+    pub name: String,
+    pub span: Span,
+}
+
+/// Explicit type argument supplied at a generic call site (wave-3).
+/// Stored as static-check metadata; erased together with the generic declaration.
+#[derive(Clone, Debug)]
+pub struct TypeArg {
+    pub name: String,
+    pub span: Span,
+}
+
 #[derive(Clone, Debug)]
 pub struct FunctionDef {
     pub name: String,
@@ -62,6 +82,13 @@ pub struct FunctionDef {
     pub body: Block,
     pub is_pub: bool,
     pub span: Span,
+    /// Generic type parameters declared after the function name, e.g.
+    /// `function id<T>(x T) returns T`.  Empty for non-generic functions.
+    pub type_params: Vec<GenericParam>,
+    /// True for `async function f(...) { ... }`.  The runtime Future
+    /// wrapping / scheduler wiring belongs to the runtime backend; the
+    /// front end only records the flag.
+    pub is_async: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -96,6 +123,9 @@ pub struct ClassDef {
     pub constructor: Option<ConstructorDef>,
     pub is_pub: bool,
     pub span: Span,
+    /// Generic type parameters declared after the class name, e.g.
+    /// `class Box<T> { ... }`.  Empty for non-generic classes.
+    pub type_params: Vec<GenericParam>,
 }
 
 #[derive(Clone, Debug)]
@@ -111,6 +141,9 @@ pub struct InterfaceDef {
 pub struct EnumDef {
     pub name: String,
     pub variants: Vec<String>,
+    /// Position-aligned with `variants`: for every variant, the declared
+    /// payload parameter names (empty list = no-payload variant).
+    pub variant_params: Vec<Vec<String>>,
     pub is_pub: bool,
     pub span: Span,
 }
@@ -137,6 +170,9 @@ pub enum ValueSource {
 #[derive(Clone, Debug)]
 pub struct MatchCase {
     pub pattern: Expr,
+    /// Payload binding names aligned with the matched enum variant's slots.
+    /// Empty for a plain equality pattern.
+    pub bindings: Vec<String>,
     pub body: Block,
     pub span: Span,
 }
@@ -271,6 +307,9 @@ pub struct CommandStage {
     pub env_prefix: Vec<EnvAssign>,
     pub force_external: bool,
     pub span: Span,
+    /// Explicit type arguments supplied at a generic call site, e.g.
+    /// `id<Int>(1)`.  Empty for ordinary calls; erased at runtime.
+    pub type_args: Vec<TypeArg>,
 }
 
 #[derive(Clone, Debug)]
@@ -363,6 +402,11 @@ pub enum Expr {
     CommandSubst(Box<CommandLine>, Span),
     CommandExpr(Box<Pipeline>, Span),
     InlineCommand(Box<Pipeline>, Span),
+    /// `await <expr>`: take the result of the evaluated Future expression.
+    /// Static rule: only allowed inside an `async function` body.  Runtime
+    /// scheduler wiring belongs to the runtime backend (wave-3 front end
+    /// records the node only).
+    Await(Box<Expr>, Span),
 }
 
 impl Expr {
@@ -375,7 +419,60 @@ impl Expr {
             | Expr::Binary(_, _, _, s)
             | Expr::CommandSubst(_, s)
             | Expr::CommandExpr(_, s)
-            | Expr::InlineCommand(_, s) => *s,
+            | Expr::InlineCommand(_, s)
+            | Expr::Await(_, s) => *s,
+        }
+    }
+
+    /// Leaf placeholder swapped in for a removed child so the compiler's
+    /// default drop glue only touches a shallow literal.
+    fn placeholder() -> Expr {
+        Expr::Literal(Literal::Null, Span::default())
+    }
+
+    /// Move every directly-owned child expression into `out`, replacing each
+    /// with a leaf placeholder.  This is borrow-only: a type that implements
+    /// `Drop` cannot have its fields moved out by value, so children are pulled
+    /// out through `mem::replace` on a `&mut` reference.
+    fn take_expr_children(&mut self, out: &mut Vec<Expr>) {
+        match self {
+            Expr::Member(base, _, _) => {
+                let base = mem::replace(base, Box::new(Self::placeholder()));
+                out.push(*base);
+            }
+            Expr::Unary(_, inner, _) => {
+                let inner = mem::replace(inner, Box::new(Self::placeholder()));
+                out.push(*inner);
+            }
+            Expr::Binary(left, _, right, _) => {
+                let left = mem::replace(left, Box::new(Self::placeholder()));
+                let right = mem::replace(right, Box::new(Self::placeholder()));
+                out.push(*left);
+                out.push(*right);
+            }
+            Expr::Await(inner, _) => {
+                let inner = mem::replace(inner, Box::new(Self::placeholder()));
+                out.push(*inner);
+            }
+            // Command-substitution / pipeline children are separate command
+            // subtrees; their default drop glue is left intact.
+            _ => {}
+        }
+    }
+}
+
+impl Drop for Expr {
+    /// Iterative destructor (ISS-P0-02).  A long left-associative
+    /// binary/member/unary chain builds a deep left spine; the compiler's
+    /// default drop glue would walk that spine on the call stack and overflow
+    /// the default main-thread stack during check / AST teardown.  Children
+    /// are drained through a heap vector instead, so destruction stays
+    /// iterative regardless of chain length.
+    fn drop(&mut self) {
+        let mut work: Vec<Expr> = Vec::new();
+        self.take_expr_children(&mut work);
+        while let Some(mut child) = work.pop() {
+            child.take_expr_children(&mut work);
         }
     }
 }

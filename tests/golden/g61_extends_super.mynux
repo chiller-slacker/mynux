@@ -1,0 +1,22 @@
+class Base {
+    method greet name:Text returns:Text {
+        return "base:" + name
+    }
+    method twice n:Int returns:Int {
+        return n * 2
+    }
+}
+
+class Sub extends Base {
+    method greet name:Text returns:Text {
+        let up (super.greet $name)
+        return "sub:" + up
+    }
+}
+
+function main {
+    let s Sub
+    echo (s.greet "x")
+    echo (s.twice 21)
+    return 0
+}

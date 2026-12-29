@@ -1,6 +1,6 @@
 # Mynux 语言用户与 AI 使用指南
 
-**配套版本：Mynux 0.4.0**
+**配套版本：Mynux 0.5.0（正文 1–16 章示例兼容 0.4.0 稳定回退线；0.5.0 新增能力见第 17 章）**
 **主要读者：没有编程基础，准备从安装开始，按章节顺序动手学会 Mynux 的人**
 **学习主线：环境 → 语法 → 控制流 → 数据结构 → 函数与模块 → 错误与调试 → 面向对象 → 标准库 → 测试与工程化 → 进阶**
 
@@ -38,7 +38,9 @@ ls -la | grep ".rs" | wc -l
 
 ### 1.3 版本与已验证范围
 
-本教程对应 Mynux 0.4.0。固定集成测试在 Windows、Ubuntu 22.04、Kali Rolling 三套环境上的结果都是 **101 通过、0 失败、0 跳过**。教程不声称 ARM、Alpine/musl 等其他架构或环境已经支持；在这些环境上需要从源码构建后再验证。
+本教程对应 Mynux **0.4.0 稳定回退线**（工程 `D:\engineering\Mynux-0.4-stable`）。固定集成测试在 Windows、Ubuntu 22.04、Kali Rolling 三套环境上的结果都是 **101 通过、0 失败、0 跳过**。教程不声称 ARM、Alpine/musl 等其他架构或环境已经支持；在这些环境上需要从源码构建后再验证。
+
+0.5.0 发布版（工程 `D:\engineering\Mynux-0.5`）：已在 Windows 与 Kali Linux 完成固定集成测试 **150/0/0**（0.4 的 101 项全部保留）与 Rust workspace 全量测试 0 失败。第 1–16 章的正文教程语法在 0.5.0 中依然全部兼容可用；0.5.0 新增特性（泛型、`async/await`、关联值枚举、`super`、独立 AOT、爬虫、包管理与工具）的能力与后端边界集中说明在第 17 章。
 
 ### 1.4 先记住的执行后端
 
@@ -60,31 +62,62 @@ Windows 发布包提供图形安装向导 `Mynux-Setup-0.4.0.exe`。双击运行
 
 安装完成后，在开始菜单或终端中启动 Mynux。启动入口指向 `mynux.cmd`，它会把随附的 `bin\posix` 命令集临时加入命令搜索路径。
 
-### 2.2 Linux：tar 包安装与卸载
+### 2.2 Linux：一键安装与卸载（.run / .deb / tar 包）
 
-Linux 发布包是 `Mynux-0.4.0-Linux.tar.gz`。先解压，进入解压出的目录，再用安装引导脚本安装。
+Linux 提供一键自解压安装包 `Mynux-Setup-0.5.0.run`、Debian/Ubuntu 原生包 `mynux_0.5.0_amd64.deb`，以及传统压缩包 `Mynux-0.5.0-Linux.tar.gz` 三种形式：
 
 **用户范围（默认，不需要 root）**，安装到 `~/.local`：
 
+0.5.0 起提供三种 Linux 安装方式（推荐前两种一键方式）：
+
+**方式 A：一键自解压安装程序 `Mynux-Setup-0.5.0.run`（通用发行版，默认免 root）**
+
+单文件自带全部程序，无需先解压，默认装到 `~/.local` 并自动向 `~/.bashrc` 写入托管 PATH 块：
+
 ```sh
-tar -xzf Mynux-0.4.0-Linux.tar.gz
-cd Mynux-0.4.0-Linux
-./installer/linux/install.sh --release ../Mynux-0.4.0-Linux.tar.gz
+chmod +x Mynux-Setup-0.5.0.run
+./Mynux-Setup-0.5.0.run                 # 交互确认后安装；非交互加 --yes
+# 新开终端即可直接使用；当前终端立即生效：
+export PATH="$HOME/.local/bin:$PATH"
+mynux --version
+
+# 一键卸载（自动清除文件和 .bashrc 的托管 PATH 块）：
+./Mynux-Setup-0.5.0.run --uninstall --yes
+```
+
+系统范围安装（需要 root）：`sudo ./Mynux-Setup-0.5.0.run --scope system`（默认 `/usr/local`）。
+
+**方式 B：Debian / Ubuntu / Kali 原生包 `mynux_0.5.0_amd64.deb`**
+
+用系统包管理器安装，文件落在 `/usr/lib/mynux`，命令通过 `/usr/bin/mynux` 直接可用（无需配置 PATH）：
+
+```sh
+sudo apt install ./mynux_0.5.0_amd64.deb     # 或 sudo dpkg -i mynux_0.5.0_amd64.deb
+mynux --version
+sudo apt remove mynux                         # 或 sudo dpkg -r mynux（自动清除 /usr/lib/mynux 与软链接）
+```
+
+**方式 C：压缩包内引导脚本（手动解包）**
+
+```sh
+tar -xzf Mynux-0.5.0-Linux.tar.gz
+cd Mynux-0.5.0-Linux
+./installer/linux/install.sh --release ../Mynux-0.5.0-Linux.tar.gz --update-path
 ```
 
 常用可选参数：
 
 - `--prefix DIR`：自定义安装前缀，二进制落到 `DIR/bin`，数据落到 `DIR/share/mynux`。
-- `--update-path`：把 `DIR/bin` 追加到 `~/.bashrc` 的托管块中，幂等去重，卸载时只移除该托管块。
+- `--update-path`：把 `DIR/bin` 追加到 `~/.bashrc` 的托管块中，幂等去重，卸载时只移除该托管块（`.run` 默认开启）。
 - `--no-desktop`：不创建桌面条目。
 - `--scope system`：安装到 `/usr/local`，需要 root；非 root 会直接报错退出。
 
 ```sh
 # 自定义前缀并更新 PATH
-./installer/linux/install.sh --release ../Mynux-0.4.0-Linux.tar.gz --prefix /opt/mynux --update-path
+./installer/linux/install.sh --release ../Mynux-0.5.0-Linux.tar.gz --prefix /opt/mynux --update-path
 
 # 系统范围（需 root）
-sudo ./installer/linux/install.sh --release ../Mynux-0.4.0-Linux.tar.gz --scope system
+sudo ./installer/linux/install.sh --release ../Mynux-0.5.0-Linux.tar.gz --scope system
 ```
 
 **卸载**：安装后，卸载脚本位于 `<prefix>/share/mynux/installer/linux/uninstall.sh`。默认用户范围对应 `~/.local/share/mynux/installer/linux/uninstall.sh`：
@@ -101,7 +134,7 @@ sudo ./installer/linux/install.sh --release ../Mynux-0.4.0-Linux.tar.gz --scope 
 
 卸载按安装清单逐文件移除，保留你自己的项目文件。
 
-### 2.3 安装自检：101 项固定测试
+### 2.3 安装自检：固定集成测试
 
 安装完成后，先运行版本检查，再跑固定集成测试。
 
@@ -825,6 +858,15 @@ three
 2. 分别用一句话说明 capture 与 run 的非零退出行为。
 3. 用 `>` 写入两行文字，再用 `>>` 追加一行，并读取结果。
 
+### 9.6 `2>&1` 与输出重定向的顺序（Linux 兼容）
+
+Mynux 支持 `2>`、`2>&1`，重定向严格按从左到右顺序生效（与 Linux `sh` 一致）：
+
+- `command > out.txt 2>&1`：先把 stdout 指向 `out.txt`，再把 stderr 指向当前 stdout 所指向的位置，因此两者都写入 `out.txt`。
+- `command 2>&1 > out.txt`：先把 stderr 指向当前 stdout（屏幕），再把 stdout 改到 `out.txt`，因此 stderr 仍输出到屏幕，只有 stdout 进文件。
+
+管道默认只接 stdout（除非按书写顺序把 `2>&1` 放在管道前）；未找到外部命令统一返回 127。
+
 ## 10. 错误处理与退出码
 
 ### 10.1 可预料的失败：try / catch / throw
@@ -1053,9 +1095,9 @@ speak: 你好!
 
 ### 12.4 尚未实现的面向对象能力
 
-- **super**：0.4.0 未实现父类成员的 `super` 调用。在表达式位置使用 `super` 会得到一条友好语法提示；命令词位置的 `super ...` 按原始命令保留，运行时走“未找到命令”路径。不要按其他语言的习惯自行发明父类调用语法。
+- **super**：0.5.0 在 `run` 后端已支持在子类方法内通过 `super.方法(...)` 调用父类方法（含跨文件继承场景）；不支持把裸 `super` 单独作为表达式使用，裸写会给出友好语法错误。VM 后端不支持跨文件继承路径。不要按其他语言的习惯自行发明父类调用语法。
 - **类型别名**：`type Age Int` 只是透明别名，不会创建新值或执行转换。
-- 关联值枚举、泛型类型参数等见 16.5。
+- 关联值枚举与泛型在 0.5.0 已实现（关联值枚举在 `run` 后端可用；泛型为擦除式），具体语法与后端限制见第 17 章。
 
 ### 12.5 本章练习
 
@@ -1068,6 +1110,8 @@ speak: 你好!
 ### 13.1 模块一览
 
 0.4.0 内建标准模块有 8 个：`fs`、`text`、`collections`、`json`、`process`、`math`、`time`、`random`。导入写法是 `import std.text`，之后用短名调用。新后端（VM/native）没有接入全部标准库函数；含标准库调用的程序默认用 `run`。
+
+`std.regex`、`std.csv`、`std.net`、`std.crawl` 在 0.5.0 中均已实现：在 `run` 与 `vm` 后端可用；native 遇到它们会自动回退 `run`。API 与示例见 17.8、17.3，不在本节正文教程展开。
 
 ### 13.2 std.fs
 
@@ -1222,7 +1266,7 @@ floor-neg: -4
 
 ### 13.9 尚未提供的库能力
 
-0.4.0 标准库不包含网络请求、正则表达式、CSV 解析、外部包管理，也没有自带调试器、profiler 或 LSP。遇到这类需求时，先用外部命令组合实现；不要在教程或代码中虚构尚未提供的库函数。
+0.5.0 已提供 `std.regex/csv/net/crawl`（`run` 与 `vm` 后端可用）、`mynux pkg` 包管理与 vendor `import`（`run` 端），以及内置 `mynux lsp`、`mynux debug`、`mynux prof` 工具。各工具与模块的具体后端边界见第 17 章。
 
 ## 14. 测试与工程化
 
@@ -1383,6 +1427,8 @@ report: {"file":"app.log","total":6,"errors":2,"warnings":1,"empty":1}
 
 ## 16. 进阶：后端、闭包与从源码构建
 
+性能量级提醒：默认 `run`（树遍历解释器）适合语义完整与脚本编排，在纯整数循环微基准上比优化后的 VM 慢，通常也比 CPython 慢一个数量级（历史 0.4 对照约 19–24 倍；0.5 对热路径优化后仍不改这一量级定位）。纯计算热点可尝试 `native` 或用 `mynux aot` 生成独立可执行文件。
+
 ### 16.1 三种执行后端
 
 | 后端 | 当前适合用途 | 学习建议 |
@@ -1483,19 +1529,165 @@ Windows 可使用 `build-windows.ps1`，Linux 使用 `build-linux.sh`。Windows 
 
 ### 16.5 0.4.0 尚未实现的能力
 
-以下能力在 0.4.0 中没有实现，不要按它们写代码，也不要在 AI 提示词中假定它们可用：
+以下能力在 0.4.0 稳定线中没有实现，不要按它们写代码，也不要在 AI 提示词中假定它们可用：
 
 - **异步**：没有 `async` 异步函数、`await` 协程。
 - **泛型**：没有 `List<Int>` 这类泛型类型参数。
 - **借用检查**：没有 Rust 式借用检查器；容器按共享引用处理。
-- **网络**：没有内建网络请求模块。
-- **正则**：没有内建正则表达式模块。
-- **CSV**：没有内建 CSV 解析模块。
-- **包管理**：没有外部依赖包的安装与解析机制。
-- **super**：父类成员调用未实现，见 12.4。
-- 完整 AOT 编译、完整 native 容器/对象、自举尚未提供。
+- 完整 AOT 编译、完整 native 容器/对象尚未提供；调试器、profiler、LSP 尚未提供。
+- **自举（self-hosting，用 Mynux 写 Mynux 自身工具链）是官方非目标**：用户 2026-12-24 决定，0.5 及以后均不做，编译器/运行时保留 Rust 底座；不要把自举当作待补能力。原则：自举只有在确实带来可证明优势时才值得考虑，若拖慢性能则无必要；当前不列为缺口，未证明收益前不重新引入，资源集中在性能、功能、标准库、安装与测试。
+
+0.5.0 已交付的能力与严格后端边界均列于第 17 章，按表内标注的后端范围使用即可。
 
 更详细的实现原因、性能口径和测试证据见《Mynux语言设计实现与优化详录》。接续开发先看《Mynux实时进度与续作交接》。
+
+## 17. 0.5.0 能力边界与新增能力说明
+
+> 本章说明 0.5.0 已交付的能力与后端边界。0.5.0 在 Windows 与 Kali Linux 上的 `mynux test` 均为 **150 通过 / 0 失败 / 0 跳过**，Rust workspace 全量测试双端 0 失败，独立对抗套件 66/66 通过。
+
+### 17.1 工程与测试基线
+
+| 项 | 0.4.0 稳定回退线 | 0.5.0 发布版 |
+|---|---|---|
+| 工程路径 | `D:\engineering\Mynux-0.4-stable` | `D:\engineering\Mynux-0.5` |
+| 版本 | `mynux 0.4.0` | `mynux 0.5.0` |
+| 固定集成测试 | 101/0/0 | **150/0/0**（含全部 0.4 基线与 0.5 新增特性） |
+
+自定义测试约定：`mynux test [tests_dir]` 会扫描 `tests_dir` 下的 `golden/`、`vm/`、`native/`、`regression/` 子目录。若一项测试都没找到，会打印“未执行任何测试”并以非零码退出（不会假绿灯）。自定义 golden 用例格式：源文件 `名字.mynux`，同目录同名 `.stdout` 为精确期望 stdout；可选 `.exit` 指定期望退出码（默认 0）、`.stderr` 指定精确 stderr、`.stderr_contains` 指定 stderr 必须包含的片段。
+
+### 17.2 新增能力与后端支持矩阵
+
+| 能力 | 语法 / API / 命令 | 后端支持与边界 |
+|---|---|---|
+| 擦除式泛型 | `function f<T>(x:T) returns:T` 或命令式调用 `f<T> x` | `run`/`vm`/`native` 均支持；静态检查参数个数与未闭合尖括号；运行期擦除，不做类型特化 |
+| `async` / `await` | `async function`；`await expr`；`f.cancel()` / `async_cancel f` | **仅 `run`**：单线程 FIFO 协作调度，支持取消与异常传播（非多核并行）。`vm` 编译期明确拒绝 rc=2；`native` 不在机器码内执行 async（回退或拒绝） |
+| 关联值枚举 | `enum Result { Ok(v) Err(msg) }`；`match` `case Result.Ok(n)` | **仅 `run`**：支持构造、解构、相等比较、嵌套容器；`vm` 值模型不支持 payload |
+| `extends` / `super` / 跨文件继承 | `class Sub extends Base` 或 `import app.mod` 后 `extends mod.Base`；`super.方法(...)` | **`run`**（含跨文件模块前缀继承与单文件 `super` 链）；裸 `super` 报错；`vm` 不支持跨文件继承 |
+| 借用检查 | `mynux check --strict-borrow` | 静态检查，默认关闭；检查常量重赋值、借用逃逸、闭包捕获重赋值，命中 rc=2 |
+| 扩展标准库 | `text.from_int`、`collections.sort/reverse/slice`、`std.math/time/random` | 见 13 章；`text`/`collections` 扩展在 `run` 与 `vm` 可用，`math` 在 `vm` 亦可用，`time/random` 在 `vm` 未接入（请用 `run`） |
+| `std.regex` / `std.csv` / `std.net` | `import std.regex` 等 | **`run` 与 `vm`** 均可用；`native` 自动回退 `run` |
+| 爬虫 `std.crawl` 与 `mynux crawl` | 见 17.8；`mynux crawl fetch <url>` 或 `mynux crawl <url> --max-pages N` | `std.crawl` 在 `run` 与 `vm` 可用；CLI 支持单页与多页抓取；不支持 brotli、GBK/UTF-16、JS 渲染 |
+| 包管理 `mynux pkg` 与 vendor import | 见 17.9；`import` 搜索 `vendor/` | CLI 全子命令可用；语言 `import` 搜索 `vendor/`（`run` 端已测）；registry 支持本地/`file://`/`http://`，不支持 `https://` registry 下载 |
+| 独立 AOT | `mynux aot <src.mynux> -o <out.exe>`（可加 `--max-steps N`） | 生成**不含解释器**的独立 PE32+（Win）/ 静态 ELF64（Linux）机器码。仅支持 Int/Bool/有限 Text 纯计算子集（支持函数调用、递归、算术与比较、Bool 输出）。容器、对象、异常、GC、import、外部命令**不支持**，超集构建期拒绝（rc=1）不留文件。运行时支持 512 深度守卫（rc=1）、步数上限（rc=1）、除零（rc=1）与类型错误（rc=2）。**体积上限提醒**：当前预留 `.text` 代码窗口为 4KB，过大函数体编译会触发内部断言退出 101（未产出文件），大程序暂不建议用 AOT |
+| LSP / 调试器 / Profiler | `mynux lsp` / `mynux debug` / `mynux prof` | 见 17.10 |
+
+### 17.3 数组（List）与元组（Tuple）的真实写法（重要）
+
+- **数组能力（List）已内置**，支持增、删、改、查、排序、切片、遍历，但**没有方括号字面量和方括号下标语法**：
+  - 创建：`collections.list 3 1 2`（不支持写 `let a [1, 2, 3]`）；
+  - 读取元素：`collections.get $xs 0`（不支持写 `$xs[0]` 或 `xs[0]`，越界时 `get` 返回 `Null` 或指定默认值）；
+  - 修改元素：`collections.set $xs 0 99`（List 下标越界会报错）；
+  - 追加与弹出：`collections.push $xs 9`、`collections.pop $xs`；
+  - 长度/切片/排序：`collections.len $xs`、`collections.slice $xs 0 2`、`collections.sort $xs`（返回新列表）。
+- **元组（Tuple）目前未作为独立类型提供**：不要写 `let t (1, 2)`（括号内会被当成命令调用）。需要固定一组多值时，请用 List（`collections.list a b`）或带键名的 Map（`collections.map "x" 1 "y" 2`）。
+
+### 17.4 源码打包工具对 Python 的说明
+
+- 运行已安装/已编译的 Mynux（`mynux.exe`、`mynux`）执行 `.mynux` 脚本**完全不需要 Python**（语言本体为纯 Rust）。
+- 若你从源码执行发布打包脚本 `package-release.py` 或 `installer/linux/build_oneclick.py`、或运行 `independent-tests/run_adversarial.py` 对抗测试，需要本机有 Python 3.10+（对抗测试脚本只用 Python 在 127.0.0.1 起临时本地 HTTP 服务器，不访问外网）。日常编译使用 `cargo build --release --workspace --offline` 即可，编译过程不依赖 Python。
+
+### 17.7 P0 修复后的语义契约（已签字，适用 run/VM/native/check）
+
+> 以下规则是 Wave-2 正式复验签字后的前端/静态层口径，来源 `docs/next/阻断修复-前端.md`；用于理解报错与边界，不改变第 3–12 章的基础写法。
+
+**顶层裸赋值（命令层规则，P0-05 仲裁口径）**
+
+- `=` 两侧有无空白不改变 token 切分；`x=1` 与 `x = 1` 的 token 流相同。
+- **glued** `NAME=value`（`=` 两侧无空白，如 `x=1`、`X=hello`）：保留 POSIX shell 环境变量前缀语义，解析为环境前缀阶段；`X=hello; echo $X` 输出 `hello`，后续 `echo $X` 可读；**不**产生可被 `$x` 读取的 Mynux Text 变量绑定。
+- **spaced** `x = 1`：按命令 `x` + argv `=` `1` 分派；命令未找到时 run/native rc=127；**不得**解释成语言赋值，也不静默绑定 Text 变量。
+- `check` 对两种形式均视为合法命令语句，rc=0；VM 既有边界是编译期拒绝外部命令/内建/管道/重定向，故在 VM 中 `x=1`/`x = 1` 按该边界 rc=2，不属于解析分叉。
+
+**关键字规则（P0-06）**
+
+- `let`/`const`/`set` 绑定名、参数名、字段名、方法名、match 绑定名，以及函数/类/接口/枚举/类型别名名位置，不得使用语言关键字；`self` 作为 `set self.name ...` 接收器保持合法，仅裸 `self` 作目标名时拒绝。
+- 声明名位置的关键字拒绝是 **fatal**：不被 `try_declaration` 回退吞成原始命令行（`function if {}`、`class if {}` 等均 rc=2，span 指向 `if`）。
+
+**嵌套深度（P0-01/02）**
+
+- 括号嵌套深度硬上限 **512 层**：512 层以内存活，513 层及以上在溢出前 fatal 报“嵌套过深（超过 512 层）”；长左结合链（加法/调用/成员访问）在 parse/check/AST drop 路径迭代化，20 万项链不栈溢出。
+
+**静态返回检查（P0-03，`check` 模式）**
+
+- 函数声明 `returns:Type` 但函数体（含嵌套 `if/for/while/match/try`）没有任何 `return` → 静态诊断“缺少返回值”，退出码 2。
+- `return` 字面量静态可判类型与声明类型不符 → 静态诊断“返回类型不符”，退出码 2。仅对字面量（Int/Float/Bool/Text/Null）做静态比对；变量、成员访问、命令管道结果类型留待运行期/VM/native 判定。
+
+### 17.8 `std.crawl` 语言 API（`run` 与 `vm` 可用）
+
+> `import std.crawl` 已在 `run` 与 `vm` 后端接通并经测试验证；`mynux crawl` CLI 亦已实现（见 `mynux crawl --help`）；native 遇爬虫自动回退 `run`。契约见 `docs/next/爬虫引擎契约与验证.md`。
+
+| 函数 | 语义 | 返回 |
+|---|---|---|
+| `fetch(url)` | 默认配置 GET | 结果 Map |
+| `fetch_opts(url, opts)` | 带选项 GET/HEAD；`method/timeout_ms/connect_timeout_ms/max_body/user_agent/follow_redirects/max_redirects/danger_accept_invalid_certs/headers/max_attempts` | 结果 Map |
+| `head(url)` | HEAD | 结果 Map |
+| `title(html)` | 标题提取 | Text \| Null |
+| `links(html, base_url)` | 链接绝对化 | List[Text] |
+| `select(html, selector)` | 命中元素拼接文本 | List[Text] |
+| `select_attr(html, selector, attr)` | 命中元素属性值 | List[Text] |
+| `crawl(seeds, opts)` | 编排抓取；`max_concurrency/interval_ms/max_depth/same_host_only/max_pages` | List[记录 Map] |
+
+传输/网络/TLS/超时错误收敛进结果 Map 的 `error`/`error_kind`，不抛异常；选择器解析错误、参数类型不符抛 `RuntimeError`/`TypeError`，可 `try/catch`。最小示例（取自 golden g56，本地 HTML 片段，不访问外网）：
+
+```mynux
+import std.crawl
+import std.collections
+
+function main {
+    let html "<!doctype html><html><head><title>My Page</title></head><body><h1 class='head'>Hello</h1><a href='/x'>X</a><a href='https://example.com/y'>Y</a><p id='note'>Note text</p></body></html>"
+
+    echo "title:" (crawl.title "$html")
+
+    let links crawl.links "$html" "http://127.0.0.1:8080/root"
+    echo "links:" $links
+
+    let h1 crawl.select "$html" "h1"
+    echo "h1:" $h1
+
+    let note crawl.select "$html" "#note"
+    echo "note:" $note
+
+    let hrefs crawl.select_attr "$html" "a" "href"
+    echo "hrefs:" $hrefs
+
+    let opts collections.map "timeout_ms" 200 "max_attempts" 1 "user_agent" "mynux-g56/0.1"
+    let res crawl.fetch_opts "http://127.0.0.1:1/" $opts
+    echo "status:" $res.status
+    echo "ok:" $res.ok
+    echo "error-kind:" $res.error_kind
+
+    try {
+        crawl.select "$html" ""
+    } catch e {
+        echo "err-selector:" $e.message
+    }
+}
+```
+
+### 17.9 `mynux pkg` 命令参考
+
+> 包管理 CLI 已接入 `mynuxc` 并真实调用 `mynux-package` 引擎。语言层 `import` 已支持搜索 `vendor/`（`run` 端）；`https://` 远端 registry 下载未支持（本地目录、`file://`、`http://` 可用）。
+
+| 命令 | 位置参数 | 说明 |
+|---|---|---|
+| `mynux pkg add <name> [requirement]` | 包名；约束可省略（缺省 `*`） | 向 manifest 追加依赖并解析安装 |
+| `mynux pkg install` | 无 | 按 manifest 解析安装；`--locked` 严格按锁文件安装 |
+| `mynux pkg verify` | 无 | 依据锁文件复核归档/文件哈希，检出篡改与孤儿 |
+| `mynux pkg list` | 无 | 列出锁文件已锁定包及来源 |
+| `mynux pkg remove <name>` | 包名 | 移除依赖、清理 vendor 残留与锁条目 |
+| `mynux pkg prune` | 无 | 清理 manifest 不可达包目录与孤儿 vendor 目录 |
+| `mynux pkg help` / `mynux pkg --help` | 无 | 打印子命令帮助 |
+
+通用选项：`--registry <SPEC>` / `-r <SPEC>`（本地目录 / `file://` / `http://`；缺省环境变量 `MYNUX_REGISTRY`，再缺省项目内 `.mynux/registry`）；`--project <DIR>` / `-C <DIR>`（项目目录，缺省当前工作目录）；`--locked`；`--offline`（离线，缓存未命中即报错）。退出码：`0` 成功；`2` 用法/参数错误；`1` 包管理/校验/网络错误（缺失包、哈希不一致、归档不安全、离线未命中、注册表不可达等）。
+
+### 17.10 内置工具：LSP / 调试器 / Profiler
+
+> 现状：`mynux lsp`/`mynux debug`/`mynux prof` CLI 转发已交付。三者执行来源不同：LSP 为静态分析；调试器按契约使用 `mini_rt` 子集解释器；Profiler 采集真 runtime 执行事件（`RuntimeObserver`）。
+
+- **LSP（`mynux-lsp`）**：`initialize`/`initialized`/`shutdown`/`exit`/`didOpen`/`didChange`/`didClose`/`documentSymbol`/`hover`；诊断直接复用 `mynux_parser::parse_program`，把 `ParseError` 映射为 LSP `Diagnostic`。未做增量同步、补全、跳转定义、引用查找、重命名、格式化等。
+- **调试器（`mynux-dbg`）**：DAP 风格消息；`initialize`/`launch`/`setBreakpoints`/`configurationDone`/`continue`/`next`/`stepIn`/`stepOut`/`pause`/`stackTrace`/`scopes`/`variables`/`evaluate`/`disconnect`；停止事件 `stopped`（reason: breakpoint/step/entry/exited）。mini_rt 子集支持顶层函数、`let/const/set`、`if/while/for`、算术/比较/`and/or`、Text 拼接、`return/break/continue`；值类型仅 Null/Bool/Int/Text。类/对象/Map/List/Enum/`match`/`try`/`import`、方法调用、成员访问、命令替换、capture/run、外部命令、Float 不在子集内，遇到即 `ExecError`。
+- **Profiler（`mynux-prof`）**：命令 `mynux-prof <file.mynux> [--json <out.json>]`；在真 runtime 上运行源程序并通过 `RuntimeObserver` 收集函数进入/退出与语句行事件，聚合调用次数、total/self 耗时、热点行，输出文本报告（`--json` 另写 JSON）。事件流来自真实 runtime 执行过程（VM 埋点未接）。
+
+> 边界：协议为 LSP/DAP 子集，未通过官方客户端兼容性套件。调试器只能单步 mini_rt 子集（Null/Bool/Int/Text、函数、if/while/for、算术/比较/布尔运算、return/break/continue），遇到类/List/Map/import/外部命令会报不支持；只有 Profiler 的事件来自真 runtime。
 
 ## 附录 A. 练习参考答案
 
@@ -1682,13 +1874,13 @@ function main {
 | `std.time` | now_ms、sleep_ms |
 | `std.random` | seed、rand_int |
 
-各函数的参数类型、返回值和失败语义见第 13 章。
+各函数的参数类型、返回值和失败语义见第 13 章。除本表基础模块外，0.5.0 另有 `std.math`、`std.time`、`std.random`（见第 13 章）以及 `std.regex`、`std.csv`、`std.net`、`std.crawl`（在 `run` 与 `vm` 可用，详见第 17 章）。
 
 ## 附录 D. 能力边界与术语
 
 ### D.1 不要按未来功能写代码
 
-0.4.0 已有命令层、动态强类型、结构化声明、模块、标准库、tree/VM、有限 native JIT 和循环 GC。不要假定泛型、async/await、关联值枚举、super、完整 AOT、完整 native 容器/对象、网络、正则、CSV、包管理或自举已经实现。
+0.5.0 已实现擦除式泛型、`async`/`await`（tree 协作调度）、关联值枚举与 `super`（run 端），但使用时必须遵守第 17 章的后端边界（例如 VM 不支持 import/async，native 不支持容器/异常且超集回退 run，AOT 仅支持纯计算子集）。
 
 ### D.2 常用术语
 

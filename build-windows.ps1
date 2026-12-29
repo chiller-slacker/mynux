@@ -7,6 +7,17 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $root
 
+# 隔离 target 目录（并行轨道互不踩链接锁）；并发编译任务数默认 2。
+if (-not $env:CARGO_TARGET_DIR) {
+    $env:CARGO_TARGET_DIR = Join-Path $root '.work\orchestration-wave4\targets\rel'
+}
+if (-not $env:CARGO_BUILD_JOBS) {
+    $env:CARGO_BUILD_JOBS = '2'
+}
+# 离线构建：依赖已在本地缓存时默认 --offline；MYNUX_NO_OFFLINE=1 可关闭。
+$offlineArgs = @('--offline')
+if ($env:MYNUX_NO_OFFLINE -eq '1') { $offlineArgs = @() }
+
 $rustc = Get-Command rustc -ErrorAction Stop
 $cargo = Get-Command cargo -ErrorAction Stop
 $rustcBin = Split-Path -Parent $rustc.Source
@@ -37,18 +48,19 @@ if (-not $SkipFormatCheck) {
     & $cargo.Source fmt --all -- --check
     if ($LASTEXITCODE -ne 0) { throw 'cargo fmt --check 失败。' }
 }
-& $cargo.Source test --workspace
+& $cargo.Source test --workspace @offlineArgs
 if ($LASTEXITCODE -ne 0) { throw 'cargo test --workspace 失败。' }
-& $cargo.Source build --release --workspace
+& $cargo.Source build --release --workspace @offlineArgs
 if ($LASTEXITCODE -ne 0) { throw 'release 构建失败。' }
 
 Copy-Item -LiteralPath "$root\target\release\mynux.exe" -Destination "$root\mynux.exe" -Force
 Copy-Item -LiteralPath "$root\target\release\mynux.exe" -Destination "$root\mynuxc.exe" -Force
-if (Test-Path -LiteralPath "$root\target\release\mynux-bench.exe") {
-    Copy-Item -LiteralPath "$root\target\release\mynux-bench.exe" -Destination "$root\bin\mynux-bench.exe" -Force
-}
-if (Test-Path -LiteralPath "$root\target\release\mynux-perf.exe") {
-    Copy-Item -LiteralPath "$root\target\release\mynux-perf.exe" -Destination "$root\bin\mynux-perf.exe" -Force
+$extraBins = @('mynux-bench', 'mynux-perf', 'mynux-rt-wave3', 'mynux-vm-wave3', 'mynux-native-run', 'mynux-aot', 'mynux-lsp', 'mynux-dbg', 'mynux-prof')
+foreach ($stem in $extraBins) {
+    $src = "$root\target\release\$stem.exe"
+    if (Test-Path -LiteralPath $src) {
+        Copy-Item -LiteralPath $src -Destination "$root\bin\$stem.exe" -Force
+    }
 }
 
 if (-not $SkipTests) {

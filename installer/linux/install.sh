@@ -5,12 +5,12 @@
 # 不是手工拼装目录。默认 user 范围不需要 root；不硬编码任何发行版路径。
 #
 # 用法：
-#   ./install.sh --release ../Mynux-0.4.0-Linux.tar.gz [--scope user|system]
+#   ./install.sh --release ../Mynux-0.5.0-Linux.tar.gz [--scope user|system]
 #                [--prefix DIR] [--update-path] [--no-desktop]
 #
 # 示例：
-#   ./install.sh --release ../Mynux-0.4.0-Linux.tar.gz                 # user 范围到 ~/.local
-#   ./install.sh --release ../Mynux-0.4.0-Linux.tar.gz --scope system  # system 到 /usr/local（需 root）
+#   ./install.sh --release ../Mynux-0.5.0-Linux.tar.gz                 # user 范围到 ~/.local
+#   ./install.sh --release ../Mynux-0.5.0-Linux.tar.gz --scope system  # system 到 /usr/local（需 root）
 #   ./install.sh --release release.tar.gz --prefix /opt/mynux --update-path
 
 set -eu
@@ -95,11 +95,12 @@ install_file() {
 # 4) 二进制入口
 install_file "$STAGE/mynux" "$PREFIX/bin/mynux" 755
 install_file "$STAGE/mynuxc" "$PREFIX/bin/mynuxc" 755
-for name in mynux-perf mynux-bench; do
-  if [ -f "$STAGE/bin/$name" ]; then
-    install_file "$STAGE/bin/$name" "$PREFIX/bin/$name" 755
-  fi
-done
+if [ -d "$STAGE/bin" ]; then
+  for src in "$STAGE/bin"/*; do
+    [ -f "$src" ] || continue
+    install_file "$src" "$PREFIX/bin/$(basename "$src")" 755
+  done
+fi
 
 # 5) 随附数据：app 模块、examples、tests、docs、benchmarks
 copy_tree() {

@@ -4,6 +4,14 @@
 //! its proven subset. `Unsupported` is reported to the top-level CLI, which is
 //! responsible for falling back to the tree-walk / VM interpreter; the native
 //! backend itself never silently substitutes a tree walk or VM execution.
+//!
+//! ## Boundary hygiene
+//!
+//! Internal codegen / Cranelift details are kept in a private `internal`
+//! field that is **never** rendered to the public CLI. The [`Display`] impl
+//! only emits a stable, user-facing category and message, so a verifier or
+//! link failure cannot leak Rust/Cranelift debug structures (e.g.
+//! `VerifierErrors(..)`) to the terminal.
 
 use std::fmt;
 
@@ -15,17 +23,23 @@ pub enum ErrorKind {
     Unsupported,
     /// Parser / static validation failure.
     Parse,
-    /// Cranelift module / code-generation failure.
+    /// Cranelift module / code-generation / link failure.
     Compile,
-    /// A runtime fault detected by generated code (division / modulo by zero).
+    /// A runtime fault detected by generated code (division / modulo by zero,
+    /// call-depth overflow).
     Runtime,
 }
 
 /// A structured native backend error.
+///
+/// `message` is the stable user-facing diagnostic; `internal` holds optional
+/// backend-internal detail that is deliberately excluded from [`Display`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeError {
     pub kind: ErrorKind,
     pub message: String,
+    /// Backend-internal detail; never printed by the public CLI.
+    internal: Option<String>,
 }
 
 impl NativeError {
@@ -33,6 +47,7 @@ impl NativeError {
         Self {
             kind: ErrorKind::Unsupported,
             message: message.into(),
+            internal: None,
         }
     }
 
@@ -40,6 +55,7 @@ impl NativeError {
         Self {
             kind: ErrorKind::Parse,
             message: message.into(),
+            internal: None,
         }
     }
 
@@ -47,6 +63,20 @@ impl NativeError {
         Self {
             kind: ErrorKind::Compile,
             message: message.into(),
+            internal: None,
+        }
+    }
+
+    /// Compile/link failure with a stable public message plus a private,
+    /// non-displayed internal detail (raw Cranelift/backend diagnostic).
+    pub fn compile_detailed(
+        public: impl Into<String>,
+        internal: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind: ErrorKind::Compile,
+            message: public.into(),
+            internal: Some(internal.into()),
         }
     }
 
@@ -54,6 +84,7 @@ impl NativeError {
         Self {
             kind: ErrorKind::Runtime,
             message: message.into(),
+            internal: None,
         }
     }
 

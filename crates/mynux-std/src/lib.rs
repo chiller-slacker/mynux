@@ -504,6 +504,19 @@ pub mod json {
     }
 }
 
+pub mod regex;
+pub mod csv;
+pub mod net;
+
+/// 爬虫桥接层：复用独立引擎 `mynux-crawl` 的纯逻辑，供运行时 stdmod 接线。
+pub mod crawl {
+    pub use mynux_crawl::lang::{
+        crawl_seeds, crawl_seeds_with_stats, decode_text, extract_links, extract_meta,
+        extract_title, fetch, robots_allowed, select_attr, select_text, FetchOptions,
+        CrawlOptions, LangMeta, LangRecord, LangStats, FetchResult,
+    };
+}
+
 pub mod math {
     /// Absolute value for i64, preserving the existing wrapping integer
     /// contract: `i64::MIN` stays `i64::MIN` (`wrapping_abs`), no panic.

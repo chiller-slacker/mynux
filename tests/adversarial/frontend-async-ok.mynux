@@ -1,0 +1,11 @@
+# Wave-3 async/await 合法样例（check 应通过，rc=0）。
+# await 出现在 async 函数体内；运行时 Future 包装由 B3 evaluator 接线。
+async function fetchData {
+    let x await getData()
+    return x
+}
+
+async function main {
+    let r await fetchData()
+    echo $r
+}

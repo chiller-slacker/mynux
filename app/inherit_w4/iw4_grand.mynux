@@ -1,0 +1,20 @@
+module app.inherit_w4.iw4_grand
+
+pub class Grand {
+    field tag Text
+    field n Int
+
+    constructor tag:Text n:Int {
+        set self.tag tag
+        set self.n n
+    }
+
+    method greet returns:Text {
+        return "grand:" + self.tag
+    }
+
+    method bump n:Int returns:Int {
+        set self.n (self.n + n)
+        return self.n
+    }
+}

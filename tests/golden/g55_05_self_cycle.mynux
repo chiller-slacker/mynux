@@ -1,0 +1,6 @@
+class SelfCycle extends SelfCycle {
+}
+
+function main {
+    return 0
+}

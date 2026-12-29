@@ -1,0 +1,16 @@
+# ISS-P0-03 check 静态层契约对照。
+# p03a：声明返回 Int 但函数体缺少 return 语句 -> check 静态诊断（缺少返回值）。
+function no_return returns:Int {
+    let x 1
+}
+
+# p03c：声明返回 Text 但字面量返回 Int -> check 静态诊断（返回类型不符）。
+function f returns:Text {
+    return 1
+}
+
+function main {
+    echo (no_return)
+    echo (f)
+    return 0
+}

@@ -1,0 +1,6 @@
+module app.inherit_w4.iw4_cycle_b
+
+import app.inherit_w4.iw4_cycle_a
+
+pub class B extends iw4_cycle_a.A {
+}

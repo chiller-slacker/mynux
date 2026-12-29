@@ -1,6 +1,7 @@
-/target/
-/bin/
-/mynux
-/mynuxc
-/mynux.exe
-/mynuxc.exe
+target/  
+.work/  
+__pycache__/  
+*.rmeta  
+chain_*.out  
+chain_*.err  
+rt40_*.txt  
