@@ -1,4 +1,0 @@
-name: attach-release-040 (done)
-
-on:
-  workflow_dispatch:
