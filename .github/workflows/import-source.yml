@@ -1,4 +1,0 @@
-name: import-source (done)
-
-on:
-  workflow_dispatch:
