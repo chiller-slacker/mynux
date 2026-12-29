@@ -1,0 +1,34 @@
+name: import-source
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/import-source.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-delay 3 -o "$RUNNER_TEMP/payload.tar.gz" "https://filebin.net/mynux030p7qk/payload.tar.gz"
+          echo "1ff19a80d8418bf8f727028071197c1e7647da47aec8f6cb9ce7c24450d1ac41  $RUNNER_TEMP/payload.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/payload"
+          tar -xzf "$RUNNER_TEMP/payload.tar.gz" -C "$RUNNER_TEMP/payload"
+      - name: Commit files
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp -a "$RUNNER_TEMP/payload/." .
+          git config user.name "chiller-slacker"
+          git config user.email "chiller-slacker@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "nothing to commit"; else git commit -m "Publish Mynux 0.3 source"; fi
+          git push
