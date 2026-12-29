@@ -18,8 +18,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL --retry 5 --retry-delay 3 -o "$RUNNER_TEMP/payload.tar.gz" "https://filebin.net/mynux030p7qk/payload.tar.gz"
-          echo "1ff19a80d8418bf8f727028071197c1e7647da47aec8f6cb9ce7c24450d1ac41  $RUNNER_TEMP/payload.tar.gz" | sha256sum -c -
+          curl -fsSL --retry 5 --retry-delay 3 -o "$RUNNER_TEMP/payload.tar.gz" "https://filebin.net/mynux030src9x/payload.tar.gz"
+          echo "c9bab5bf09279a0d60f74182fd2cb0162fc671a1338751cc89996b42adee3aae  $RUNNER_TEMP/payload.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/payload"
           tar -xzf "$RUNNER_TEMP/payload.tar.gz" -C "$RUNNER_TEMP/payload"
       - name: Commit files
@@ -30,5 +30,5 @@ jobs:
           git config user.name "chiller-slacker"
           git config user.email "chiller-slacker@users.noreply.github.com"
           git add -A
-          if git diff --cached --quiet; then echo "nothing to commit"; else git commit -m "Publish Mynux 0.3 source"; fi
+          if git diff --cached --quiet; then echo "nothing to commit"; else git commit -m "Publish Mynux 0.3 source (fix gitignore)"; fi
           git push
