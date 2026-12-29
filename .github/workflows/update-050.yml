@@ -1,0 +1,81 @@
+name: update main to 0.5.0
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/update-050.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download payload and release assets
+        env:
+          BASE: https://filebin.net/mynux050rls9k
+          PAYLOAD_SHA: 2c20114e4c50ff2599036a20a2887a0d09015ff18a40bbe4e8be36b4b28505ea
+          WIN_SHA: a4ff6b019a8e66f8097281eedbc4982199a54240e81d857e3d762120cbb2ce94
+          LNX_SHA: 8c024ee07357adb4f57852e11f702d4b7b3ec7060d675ac00440cdde2a771f95
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/payload" "$RUNNER_TEMP/assets"
+          curl -fsSL --retry 8 --retry-delay 6 --retry-all-errors -o "$RUNNER_TEMP/payload.tar.gz" "$BASE/payload.tar.gz"
+          echo "$PAYLOAD_SHA  $RUNNER_TEMP/payload.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/payload.tar.gz" -C "$RUNNER_TEMP/payload"
+          for f in Mynux-0.5.0-Windows.zip Mynux-0.5.0-Linux.tar.gz SHA256SUMS.txt; do
+            curl -fsSL --retry 8 --retry-delay 6 --retry-all-errors -o "$RUNNER_TEMP/assets/$f" "$BASE/$f"
+          done
+          echo "$WIN_SHA  $RUNNER_TEMP/assets/Mynux-0.5.0-Windows.zip" | sha256sum -c -
+          echo "$LNX_SHA  $RUNNER_TEMP/assets/Mynux-0.5.0-Linux.tar.gz" | sha256sum -c -
+          (cd "$RUNNER_TEMP/assets" && diff -u SHA256SUMS.txt "$RUNNER_TEMP/payload/stage/SHA256SUMS.txt")
+          echo "payload + assets verified"
+
+      - name: Replace main worktree with 0.5 tree
+        run: |
+          set -euo pipefail
+          shopt -s dotglob
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          shopt -u dotglob
+          cp -a "$RUNNER_TEMP/payload/stage/." .
+          find . -path ./.git -prune -o -type d -exec chmod 755 {} +
+          find . -path ./.git -prune -o -type f -exec chmod 644 {} +
+          find . -path ./.git -prune -o -name '*.sh' -type f -exec chmod 755 {} +
+          chmod 755 mynux.cmd mynux.ps1
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -f
+          git commit -m "Mynux 0.5.0: full 0.5 source, GPL-3.0 + CC BY 4.0, 0.5 guide only"
+          git push origin HEAD:main
+
+      - name: Create v0.5.0 release and update older release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release create v0.5.0 \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Mynux 0.5.0" \
+            --notes-file "$RUNNER_TEMP/payload/notes/notes_v050.md" \
+            --target main \
+            "$RUNNER_TEMP/assets/Mynux-0.5.0-Windows.zip" \
+            "$RUNNER_TEMP/assets/Mynux-0.5.0-Linux.tar.gz" \
+            "$RUNNER_TEMP/assets/SHA256SUMS.txt"
+          gh release edit v0.3.0 --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/payload/notes/notes_v030.md"
+          gh release edit v0.4.0 --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/payload/notes/notes_v040.md"
+          echo "releases done"
+
+      - name: Update repository description
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DESC=$(cat "$RUNNER_TEMP/payload/description.txt")
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY" -f description="$DESC"
