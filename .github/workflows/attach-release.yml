@@ -1,40 +1,4 @@
-name: attach-release
+name: attach-release (done)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/attach-release.yml'
-
-permissions:
-  contents: write
-
-jobs:
-  release:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          curl -fsSL --retry 5 --retry-delay 3 -o dist/Mynux-0.3-Windows.zip "https://filebin.net/mynux030rls4k/Mynux-0.3-Windows.zip"
-          curl -fsSL --retry 5 --retry-delay 3 -o dist/Mynux-0.3-Linux.tar.gz "https://filebin.net/mynux030rls4k/Mynux-0.3-Linux.tar.gz"
-          printf '%s  %s\n' 'bfe01bbcf6c64ba09c7618983213f6aad11f3b3db8fa2ccb306d42c02f4353c5' 'Mynux-0.3-Windows.zip' 'c8d875d36185284a2d548c34497ae9cde364babe28f7bffb7fd104f0ef76af47' 'Mynux-0.3-Linux.tar.gz' > dist/SHA256SUMS.txt
-          cd dist && sha256sum -c SHA256SUMS.txt
-      - name: Create release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          cat > notes.md <<'EOF'
-          Mynux 0.3.0 发布包
-
-          - Mynux-0.3-Windows.zip：Windows x64，完整解压后运行 .\mynux.cmd（自带 bin\posix 命令集与 mynux.exe / mynuxc.exe）
-          - Mynux-0.3-Linux.tar.gz：Linux x86_64，解压后 ./mynux
-          - SHA256SUMS.txt：上面两个包的 SHA-256
-
-          发布包已去掉项目文档（教程、设计文档等），只保留可运行成品、源码与测试数据；源码和使用指南见仓库文件。
-          EOF
-          gh release create v0.3.0 dist/Mynux-0.3-Windows.zip dist/Mynux-0.3-Linux.tar.gz dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target main --title "Mynux 0.3.0" --notes-file notes.md
+  workflow_dispatch:
