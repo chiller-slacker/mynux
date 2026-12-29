@@ -1,6 +1,6 @@
-target/
-bin/
-mynux
-mynuxc
-mynux.exe
-mynuxc.exe
+/target/
+/bin/
+/mynux
+/mynuxc
+/mynux.exe
+/mynuxc.exe
