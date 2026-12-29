@@ -1,0 +1,2 @@
+2c763a45aaf88a8894cfd4238d451ae05ba5be05d22af8bb7eafded87da9981d  Mynux-0.4.0-Windows.zip
+586a326c65b319f4d78ac409a2bc0378ea43062f7ab961170a86ad96f1156bab  Mynux-0.4.0-Linux.tar.gz

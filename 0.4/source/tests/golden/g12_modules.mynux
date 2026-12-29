@@ -1,0 +1,15 @@
+import app.utils
+
+function main {
+    let d utils.double 21
+    echo "double:" $d
+    let p utils.Point 3 4
+    echo "sum:" (p.sum)
+    echo "moved:" (p.add 2 2)
+    try {
+        let x utils.secret
+        echo $x
+    } catch e {
+        echo "private-blocked"
+    }
+}

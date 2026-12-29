@@ -1,0 +1,6 @@
+function main {
+    let m collections.map "a" 1
+    for k in m {
+        echo $k
+    }
+}

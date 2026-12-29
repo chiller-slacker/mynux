@@ -1,0 +1,35 @@
+{
+  "optimization": {
+    "target": "GC 安全点请求 O(1) 线程本地缓存",
+    "change": "mynux-gc 原先每次 should_collect() 都经 CURRENT_ARENA RefCell + REGISTRY RefCell + HashMap 查询。改为：CURRENT_ARENA 用 Cell<Option<ArenaId>>；新增 COLLECTION_REQUESTED: Cell<Option<ArenaId>>。register 达阈值置位，collect 回收后仅清本 arena 请求，set_allocation_threshold 按现有计数重算；嵌套 arena 在 guard 中保存/恢复 previous_request，内层退出不误清外层、不漏恢复。VM safe point 调用口径不变。",
+    "scope": "crates/mynux-gc/src/lib.rs；未改动 VM 分派、解析器、命令层。",
+    "algorithm": "trial-division prime counting pi(2000)，正确结果 303",
+    "build": "release (cargo build --release)；rustc 1.100.1 stable-x86_64-pc-windows-gnu",
+    "warmup": 3,
+    "samples_per_run": 15,
+    "runs": 3,
+    "note": "本负载为纯整数循环，无托管堆分配；should_collect() 每 Op 仍被调用，优化消除了该热路径上的 RefCell 借用与 HashMap 查表。"
+  },
+  "before": {
+    "per_run_ms": [
+      8.2073, 8.1798, 8.0761, 8.0791, 8.1647, 8.1094, 8.2785, 8.2294, 8.2234, 8.2052, 8.9660, 8.2840, 8.1767, 8.2216, 8.3233,
+      8.1044, 8.0715, 7.9493, 8.4960, 9.7186, 8.0595, 8.1008, 7.9694, 8.1120, 8.0992, 8.1703, 8.0475, 7.9637, 7.9711, 8.0016,
+      7.9858, 8.2620, 8.1704, 7.9638, 7.8963, 7.8680, 8.0354, 7.9625, 8.1248, 8.3917, 8.0011, 7.9955, 7.9170, 7.9058, 7.9860
+    ],
+    "stats": { "n": 45, "median_ms": 8.1008, "p95_ms": 8.4960, "p99_ms": 9.7186, "mean_ms": 8.1561 }
+  },
+  "after": {
+    "per_run_ms": [
+      7.4089, 7.3927, 7.4329, 7.4000, 7.3834, 7.4656, 7.4229, 7.4109, 7.3898, 7.3839, 7.6445, 7.5916, 7.4926, 7.9522, 7.5993,
+      7.4520, 7.5075, 7.5582, 7.4797, 7.6392, 7.5070, 7.4451, 7.4852, 7.5557, 7.3916, 7.5539, 8.7060, 7.5748, 7.6521, 7.6519,
+      7.4690, 7.4377, 7.5181, 7.6595, 7.5575, 7.5366, 7.6105, 7.6140, 7.5487, 7.4503, 7.5322, 7.9273, 7.4115, 7.4766, 7.5764
+    ],
+    "stats": { "n": 45, "median_ms": 7.5075, "p95_ms": 7.9273, "p99_ms": 8.7060, "mean_ms": 7.5524 }
+  },
+  "comparison": {
+    "median_speedup": 1.079,
+    "median_delta_pct": 7.3,
+    "mean_delta_pct": 7.4,
+    "p95_delta_pct": 6.7
+  }
+}

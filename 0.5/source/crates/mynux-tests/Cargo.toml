@@ -1,0 +1,4 @@
+[package]
+name = "mynux-tests"
+version.workspace = true
+edition.workspace = true

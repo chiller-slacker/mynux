@@ -1,0 +1,4 @@
+printf '%s\n' -5
+printf '%s\n' -3.2 -0
+printf '%s\n' -- -x
+test 3 -gt 2 && printf '%s\n' gt

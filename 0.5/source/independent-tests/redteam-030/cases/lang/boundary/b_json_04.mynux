@@ -1,0 +1,5 @@
+import std.json
+function main {
+    let j json.parse "{\"n\": 3}"
+    echo (json.stringify $j true)
+}

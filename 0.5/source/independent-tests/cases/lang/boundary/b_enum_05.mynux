@@ -1,0 +1,8 @@
+enum Color { Red Green Blue }
+function tag c:Color returns:Text {
+    return "ok"
+}
+function main {
+    let n 5
+    echo (tag n)
+}

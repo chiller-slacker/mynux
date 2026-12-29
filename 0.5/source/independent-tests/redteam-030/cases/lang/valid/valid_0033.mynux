@@ -1,0 +1,10 @@
+function fib n:Int returns:Int {
+    if n < 2 {
+        return n
+    }
+    return (fib (n - 1)) + (fib (n - 2))
+}
+
+function main {
+    echo "fib13:" (fib 13)
+}

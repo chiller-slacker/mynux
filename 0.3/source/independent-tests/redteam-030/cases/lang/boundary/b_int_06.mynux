@@ -1,0 +1,3 @@
+function main {
+    echo "mod:" (17 % 5) "neg-mod:" (-17 % 5)
+}

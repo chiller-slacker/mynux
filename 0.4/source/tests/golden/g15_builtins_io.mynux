@@ -1,0 +1,15 @@
+function main {
+    mkdir -p tests/.tmp_gold_cd
+    cd tests/.tmp_gold_cd
+    pwd | grep -c "tmp_gold_cd"
+    cd ../..
+    export MYVAR hello
+    shell "printf '%s\n' $MYVAR"
+    unset MYVAR
+    shell "printf '%s' \"${MYVAR:-empty}\""
+    echo ""
+    echo "echo-noargs:"
+    echo
+    rm -rf tests/.tmp_gold_cd
+    exit 5
+}

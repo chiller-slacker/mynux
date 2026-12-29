@@ -1,0 +1,4 @@
+true
+printf 't:%s\n' $?
+false
+printf 'f:%s\n' $?

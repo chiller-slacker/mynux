@@ -1,0 +1,2018 @@
+//! Command execution: PATH resolution, pipelines, redirections, capture/run,
+//! background jobs and the 0.2 builtin commands.
+
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, Stdio};
+use std::rc::Rc;
+use std::thread;
+
+use mynux_ast::*;
+use mynux_resolver::{find_system_shell, is_builtin, is_shell_builtin_name, PathIndex};
+
+use crate::diagnostics::ErrorCategory;
+use crate::error::{Diagnostic, RuntimeError};
+use crate::eval::{arg_as_int, trim_command_output};
+use crate::glob::{glob_expand, has_glob_meta};
+use crate::stdmod::{is_std_module, std_module_exports};
+use crate::value::*;
+use crate::Runtime;
+
+#[derive(Clone)]
+pub struct CmdArg {
+    pub value: Value,
+    pub bare_ident: Option<String>,
+    pub bare_number: Option<NumberKind>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberKind {
+    Int,
+    Float,
+}
+
+impl CmdArg {
+    pub fn value(value: Value) -> Self {
+        Self {
+            value,
+            bare_ident: None,
+            bare_number: None,
+        }
+    }
+    pub fn text(s: impl Into<String>) -> Self {
+        Self {
+            value: Value::text(s),
+            bare_ident: None,
+            bare_number: None,
+        }
+    }
+}
+
+/// Numeric literal tokens stay as text for external commands (preserving
+/// spelling such as `007`), but become Int/Float values when passed to
+/// Mynux user functions, constructors, methods and native std functions.
+pub(crate) fn normalize_call_args(args: Vec<CmdArg>) -> Vec<CmdArg> {
+    args.into_iter()
+        .map(|mut a| {
+            if let (Some(kind), Value::Text(t)) = (a.bare_number, &a.value) {
+                match kind {
+                    NumberKind::Int => {
+                        if let Ok(i) = t.parse::<i64>() {
+                            a.value = Value::Int(i);
+                        }
+                    }
+                    NumberKind::Float => {
+                        if let Ok(f) = t.parse::<f64>() {
+                            a.value = Value::Float(f);
+                        }
+                    }
+                }
+            }
+            a.bare_number = None;
+            a
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CommandOutcome {
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub last_value: Option<Value>,
+}
+
+#[derive(Clone)]
+enum InternalCall {
+    Value(Value),
+    Function(Rc<FunctionValue>),
+    Class(Rc<ClassValue>),
+    Method {
+        receiver: Value,
+        method: String,
+    },
+    ModuleMember {
+        module: String,
+        member: String,
+        value: Value,
+    },
+    Native(Rc<NativeValue>),
+}
+
+#[derive(Clone)]
+enum StageKind {
+    Builtin(String),
+    Internal(InternalCall),
+    External(ExternalInfo),
+    /// Standalone `NAME=value` shell assignment with no command name.
+    EnvAssign,
+}
+
+#[derive(Clone)]
+enum ExternalInfo {
+    Program { program: PathBuf },
+    ShellString,
+    ShellBuiltin { name: String },
+}
+
+enum FdTarget {
+    InheritIn,
+    InheritOut,
+    InheritErr,
+    Null,
+    Read(os_pipe::PipeReader),
+    Write(os_pipe::PipeWriter),
+    File(File),
+}
+
+impl FdTarget {
+    fn into_stdio(self, is_stderr: bool) -> Stdio {
+        match self {
+            FdTarget::InheritOut => {
+                if is_stderr {
+                    // `2>&1` before an explicit `> file`: stderr must point at
+                    // the parent's stdout, not the parent's stderr.
+                    match duplicate_parent_stdout() {
+                        Ok(s) => s,
+                        Err(_) => Stdio::inherit(),
+                    }
+                } else {
+                    Stdio::inherit()
+                }
+            }
+            FdTarget::InheritIn | FdTarget::InheritErr => Stdio::inherit(),
+            FdTarget::Null => Stdio::null(),
+            FdTarget::Read(r) => Stdio::from(r),
+            FdTarget::Write(w) => Stdio::from(w),
+            FdTarget::File(f) => Stdio::from(f),
+        }
+    }
+
+    fn clone_for_dup(&self) -> Result<FdTarget, RuntimeError> {
+        match self {
+            FdTarget::InheritOut => Ok(FdTarget::InheritOut),
+            FdTarget::Null => Ok(FdTarget::Null),
+            FdTarget::Write(w) => w
+                .try_clone()
+                .map(FdTarget::Write)
+                .map_err(|e| RuntimeError::with_code(format!("复制管道句柄失败: {}", e), 1)),
+            FdTarget::File(f) => f
+                .try_clone()
+                .map(FdTarget::File)
+                .map_err(|e| RuntimeError::with_code(format!("复制文件句柄失败: {}", e), 1)),
+            _ => Err(RuntimeError::new("无效的 2>&1 重定向目标")),
+        }
+    }
+
+    fn take_input_bytes(self) -> Result<Option<Vec<u8>>, RuntimeError> {
+        match self {
+            FdTarget::Read(mut r) => {
+                let mut buf = Vec::new();
+                r.read_to_end(&mut buf)
+                    .map_err(|e| RuntimeError::new(format!("读取管道失败: {}", e)))?;
+                Ok(Some(buf))
+            }
+            FdTarget::File(mut f) => {
+                let mut buf = Vec::new();
+                f.read_to_end(&mut buf)
+                    .map_err(|e| RuntimeError::new(format!("读取输入文件失败: {}", e)))?;
+                Ok(Some(buf))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum RedirSpec {
+    Out(String),
+    Append(String),
+    In(String),
+    Err(String),
+    ErrAppend(String),
+    ErrToOut,
+}
+
+struct InternalResult {
+    out: Vec<u8>,
+    err: Vec<u8>,
+    code: i32,
+    value: Option<Value>,
+}
+
+impl Runtime {
+    // ------------------------------------------------------------------
+    // command-line and pipeline entry points
+    // ------------------------------------------------------------------
+
+    pub(crate) fn execute_command_line(
+        &mut self,
+        line: &CommandLine,
+        env: &Env,
+    ) -> Result<(), RuntimeError> {
+        let mut last_code = self.session.last_status;
+        // An unresolved command (POSIX 127) is held while the chain continues so
+        // a later `||` branch can rescue it; if the statement ends without a
+        // successful rescue, the held error propagates and keeps exit 127.
+        let mut pending_err: Option<RuntimeError> = None;
+        for item in &line.items {
+            let run = match item.op {
+                ChainOp::First | ChainOp::Always => true,
+                ChainOp::And => last_code == 0,
+                ChainOp::Or => last_code != 0,
+            };
+            if !run {
+                continue;
+            }
+            if item.background {
+                let _job = self.spawn_background_pipeline(&item.pipeline, env)?;
+                self.session.last_status = 0;
+                last_code = 0;
+                continue;
+            }
+            let outcome = match self.execute_pipeline_mode(&item.pipeline, false, env) {
+                Ok(o) => {
+                    // A successful stage clears any earlier unresolved command.
+                    pending_err = None;
+                    o
+                }
+                Err(e) => {
+                    // Command resolution failure (127) continues through the
+                    // chain so `||` can rescue it.  Other runtime/type errors
+                    // still propagate and abort the statement.
+                    let is_notfound = e
+                        .diag
+                        .as_ref()
+                        .map(|d| d.category == ErrorCategory::CommandError)
+                        .unwrap_or(false);
+                    if !is_notfound {
+                        return Err(e);
+                    }
+                    let code = e.code as i32;
+                    self.emit_err(&format!("{}\n", e.message));
+                    let stderr = e.message.as_bytes().to_vec();
+                    pending_err = Some(e);
+                    CommandOutcome {
+                        code,
+                        stdout: Vec::new(),
+                        stderr,
+                        last_value: None,
+                    }
+                }
+            };
+            self.session.last_status = outcome.code;
+            last_code = outcome.code;
+            if item.pipeline.mode == CaptureMode::Capture && outcome.code != 0 {
+                return Err(self.command_error_from_outcome(&item.pipeline, &outcome));
+            }
+            if self.pending_exit.is_some() {
+                break;
+            }
+        }
+        if let Some(e) = pending_err {
+            if last_code != 0 {
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn execute_command_line_capture(
+        &mut self,
+        line: &CommandLine,
+        env: &Env,
+    ) -> Result<CommandOutcome, RuntimeError> {
+        // Command substitution / $() behaves like a subshell: `exit` must not
+        // terminate the enclosing script, and cd/export changes inside it do
+        // not leak into the parent Session.  Exit status is still updated.
+        let saved_pending = self.pending_exit.take();
+        let saved_cwd = self.session.cwd.clone();
+        let saved_env = self.session.env.clone();
+        let saved_stack = self.diag_snapshot();
+        let result = (|| -> Result<CommandOutcome, RuntimeError> {
+            let mut last_code = 0;
+            let mut all_out: Vec<u8> = Vec::new();
+            let mut all_err: Vec<u8> = Vec::new();
+            let mut last_value = None;
+            let mut ran_any = false;
+            for item in &line.items {
+                let run = match item.op {
+                    ChainOp::First | ChainOp::Always => true,
+                    ChainOp::And => last_code == 0,
+                    ChainOp::Or => last_code != 0,
+                };
+                if !run {
+                    continue;
+                }
+                ran_any = true;
+                if item.background {
+                    let _ = self.spawn_background_pipeline(&item.pipeline, env)?;
+                    self.session.last_status = 0;
+                    last_code = 0;
+                    continue;
+                }
+                let outcome = self.execute_pipeline_override(
+                    &item.pipeline,
+                    false,
+                    Some(CaptureMode::Capture),
+                    env,
+                )?;
+                self.session.last_status = outcome.code;
+                last_code = outcome.code;
+                all_out.extend_from_slice(&outcome.stdout);
+                all_err.extend_from_slice(&outcome.stderr);
+                last_value = outcome.last_value;
+                if self.pending_exit.is_some() {
+                    break;
+                }
+            }
+            let code = if ran_any { last_code } else { 0 };
+            Ok(CommandOutcome {
+                code,
+                stdout: all_out,
+                stderr: all_err,
+                last_value,
+            })
+        })();
+        self.pending_exit = saved_pending;
+        self.session.cwd = saved_cwd;
+        self.session.env = saved_env;
+        self.diag_restore(saved_stack);
+        result
+    }
+
+    pub(crate) fn execute_pipeline_mode(
+        &mut self,
+        pipeline: &Pipeline,
+        background: bool,
+        env: &Env,
+    ) -> Result<CommandOutcome, RuntimeError> {
+        self.execute_pipeline_override(pipeline, background, None, env)
+    }
+
+    pub(crate) fn capture_text_from_pipeline(
+        &mut self,
+        pipe: &Pipeline,
+        env: &Env,
+    ) -> Result<String, RuntimeError> {
+        let saved_pending = self.pending_exit.take();
+        let saved_cwd = self.session.cwd.clone();
+        let saved_env = self.session.env.clone();
+        let saved_stack = self.diag_snapshot();
+        let outcome_res =
+            self.execute_pipeline_override(pipe, false, Some(CaptureMode::Capture), env);
+        self.pending_exit = saved_pending;
+        self.session.cwd = saved_cwd;
+        self.session.env = saved_env;
+        self.diag_restore(saved_stack);
+        let outcome = outcome_res?;
+        self.session.last_status = outcome.code;
+        if outcome.code != 0 {
+            return Err(self.command_error_from_outcome(pipe, &outcome));
+        }
+        Ok(trim_command_output(&outcome.stdout))
+    }
+
+    pub(crate) fn run_result_from_pipeline(
+        &mut self,
+        pipe: &Pipeline,
+        env: &Env,
+    ) -> Result<Value, RuntimeError> {
+        let saved_pending = self.pending_exit.take();
+        let saved_cwd = self.session.cwd.clone();
+        let saved_env = self.session.env.clone();
+        let saved_stack = self.diag_snapshot();
+        let outcome_res = self.execute_pipeline_override(pipe, false, Some(CaptureMode::Run), env);
+        self.pending_exit = saved_pending;
+        self.session.cwd = saved_cwd;
+        self.session.env = saved_env;
+        self.diag_restore(saved_stack);
+        let outcome = outcome_res?;
+        self.session.last_status = outcome.code;
+        Ok(Value::ProcessResult(Rc::new(ProcessResultValue {
+            code: outcome.code as i64,
+            stdout: String::from_utf8_lossy(&outcome.stdout).to_string(),
+            stderr: String::from_utf8_lossy(&outcome.stderr).to_string(),
+        })))
+    }
+
+    fn command_error_from_outcome(
+        &self,
+        pipe: &Pipeline,
+        outcome: &CommandOutcome,
+    ) -> RuntimeError {
+        let cmd = pipe
+            .stages
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let detail = String::from_utf8_lossy(&outcome.stderr);
+        let detail = detail.trim();
+        let msg = if detail.is_empty() {
+            format!("命令 '{}' 退出码 {}", cmd, outcome.code)
+        } else {
+            format!("命令 '{}' 退出码 {}：{}", cmd, outcome.code, detail)
+        };
+        RuntimeError::command_error(msg, outcome.code as i64)
+    }
+
+    // ------------------------------------------------------------------
+    // pipeline executor
+    // ------------------------------------------------------------------
+
+    fn execute_pipeline_override(
+        &mut self,
+        pipeline: &Pipeline,
+        background: bool,
+        force_mode: Option<CaptureMode>,
+        env: &Env,
+    ) -> Result<CommandOutcome, RuntimeError> {
+        let mode = force_mode.unwrap_or(pipeline.mode);
+        let stages = &pipeline.stages;
+        if stages.is_empty() {
+            return Err(RuntimeError::new("内部错误：空管道"));
+        }
+        // Classify and evaluate redirects before creating any OS pipe.
+        let mut kinds: Vec<StageKind> = Vec::with_capacity(stages.len());
+        let mut redir_sets: Vec<Vec<RedirSpec>> = Vec::with_capacity(stages.len());
+        for stage in stages {
+            let kind = self.classify_stage(stage, env)?;
+            let redirs = self.eval_redirects(&stage.redirects, env)?;
+            kinds.push(kind);
+            redir_sets.push(redirs);
+        }
+        let n = stages.len();
+        let auto_capture = mode != CaptureMode::None || (!self.io_stack.is_empty() && !background);
+        // A pipeline that only contains internal/builtin stages never needs an
+        // OS capture pipe: its output is already collected in the per-stage
+        // io_stack.  Allocating pipes for such pipelines keeps their descriptors
+        // open for the whole ancestor chain, which exhausts the FD table under
+        // deep recursion (EMFILE, os error 24).  Inter-stage pipes are still
+        // needed when more than one stage must feed the next.
+        let has_external = kinds.iter().any(|k| matches!(k, StageKind::External(_)));
+        let capture_enabled = auto_capture && (has_external || n > 1);
+
+        let mut inter_r: Vec<Option<os_pipe::PipeReader>> = Vec::new();
+        let mut inter_w: Vec<Option<os_pipe::PipeWriter>> = Vec::new();
+        for _ in 0..n.saturating_sub(1) {
+            let (r, w) =
+                os_pipe::pipe().map_err(|e| RuntimeError::new(format!("创建管道失败: {}", e)))?;
+            inter_r.push(Some(r));
+            inter_w.push(Some(w));
+        }
+        let mut cap_out_r = None;
+        let mut cap_out_w = None;
+        let mut cap_err_r = None;
+        let mut cap_err_w = None;
+        if capture_enabled {
+            let (r, w) = os_pipe::pipe()
+                .map_err(|e| RuntimeError::new(format!("创建捕获管道失败: {}", e)))?;
+            cap_out_r = Some(r);
+            cap_out_w = Some(w);
+            let (r2, w2) = os_pipe::pipe()
+                .map_err(|e| RuntimeError::new(format!("创建错误捕获管道失败: {}", e)))?;
+            cap_err_r = Some(r2);
+            cap_err_w = Some(w2);
+        }
+        // Directly collected internal/builtin output when no capture pipe exists.
+        let mut direct_out: Vec<u8> = Vec::new();
+        let mut direct_err: Vec<u8> = Vec::new();
+        // Output targets that write through the surrounding io_stack / real
+        // stdout are deferred to the outcome step, so their bytes are collected
+        // into `direct_out/err` instead of bypassing the capture context.
+        let deferrable = |t: &FdTarget| {
+            matches!(
+                t,
+                FdTarget::InheritIn | FdTarget::InheritOut | FdTarget::InheritErr
+            )
+        };
+        let out_reader = cap_out_r.map(|mut r| {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = r.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let err_reader = cap_err_r.map(|mut r| {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = r.read_to_end(&mut buf);
+                buf
+            })
+        });
+
+        let mut writer_threads: Vec<thread::JoinHandle<()>> = Vec::new();
+        let mut children: Vec<(usize, Child)> = Vec::new();
+        let mut codes: Vec<Option<i32>> = vec![None; n];
+        let mut last_value: Option<Value> = None;
+
+        let mut loop_err: Option<RuntimeError> = None;
+        for i in 0..n {
+            let stage = &stages[i];
+            let kind = kinds[i].clone();
+            // targets
+            let mut stdin_t = if i > 0 {
+                FdTarget::Read(inter_r[i - 1].take().unwrap())
+            } else if background {
+                FdTarget::Null
+            } else {
+                FdTarget::InheritIn
+            };
+            let mut stdout_t = if i < n - 1 {
+                FdTarget::Write(inter_w[i].take().unwrap())
+            } else if let Some(w) = cap_out_w.take() {
+                FdTarget::Write(w)
+            } else {
+                FdTarget::InheritOut
+            };
+            let mut stderr_t = if let Some(w) = &cap_err_w {
+                match w.try_clone() {
+                    Ok(c) => FdTarget::Write(c),
+                    Err(e) => {
+                        loop_err = Some(RuntimeError::new(format!("复制捕获管道失败: {}", e)));
+                        break;
+                    }
+                }
+            } else {
+                FdTarget::InheritErr
+            };
+            // apply redirects in source order
+            let mut redir_failed = None;
+            for redir in &redir_sets[i] {
+                match redir {
+                    RedirSpec::Out(path) => match self.open_output(path, false) {
+                        Ok(f) => stdout_t = FdTarget::File(f),
+                        Err(e) => {
+                            redir_failed = Some(e);
+                            break;
+                        }
+                    },
+                    RedirSpec::Append(path) => match self.open_output(path, true) {
+                        Ok(f) => stdout_t = FdTarget::File(f),
+                        Err(e) => {
+                            redir_failed = Some(e);
+                            break;
+                        }
+                    },
+                    RedirSpec::Err(path) => match self.open_output(path, false) {
+                        Ok(f) => stderr_t = FdTarget::File(f),
+                        Err(e) => {
+                            redir_failed = Some(e);
+                            break;
+                        }
+                    },
+                    RedirSpec::ErrAppend(path) => match self.open_output(path, true) {
+                        Ok(f) => stderr_t = FdTarget::File(f),
+                        Err(e) => {
+                            redir_failed = Some(e);
+                            break;
+                        }
+                    },
+                    RedirSpec::In(path) => {
+                        let p = self.session.resolve_path(path);
+                        match File::open(&p) {
+                            Ok(f) => stdin_t = FdTarget::File(f),
+                            Err(e) => {
+                                redir_failed = Some(RuntimeError::new(format!(
+                                    "无法打开输入文件 '{}': {}",
+                                    p.display(),
+                                    e
+                                )));
+                                break;
+                            }
+                        }
+                    }
+                    RedirSpec::ErrToOut => match stdout_t.clone_for_dup() {
+                        Ok(t) => stderr_t = t,
+                        Err(e) => {
+                            redir_failed = Some(e);
+                            break;
+                        }
+                    },
+                }
+            }
+            if let Some(e) = redir_failed {
+                loop_err = Some(e);
+                break;
+            }
+
+            match kind {
+                StageKind::External(info) => {
+                    let spec = match self.build_external_spec(stage, &info, env) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            loop_err = Some(e);
+                            break;
+                        }
+                    };
+                    let child_res = mynux_command::spawn_external(
+                        &spec,
+                        stdin_t.into_stdio(false),
+                        stdout_t.into_stdio(false),
+                        stderr_t.into_stdio(true),
+                    );
+                    match child_res {
+                        Ok(child) => {
+                            children.push((i, child));
+                        }
+                        Err(e) => {
+                            loop_err = Some(RuntimeError::with_code(
+                                format!("启动命令 '{}' 失败: {}", stage.name, e),
+                                126,
+                            ));
+                            break;
+                        }
+                    }
+                }
+                StageKind::Builtin(name) => {
+                    let input = match stdin_t.take_input_bytes() {
+                        Ok(b) => b,
+                        Err(e) => {
+                            loop_err = Some(e);
+                            break;
+                        }
+                    };
+                    let res = self.run_internal_stage_builtin(&name, stage, input, env);
+                    match res {
+                        Ok(ir) => {
+                            codes[i] = Some(ir.code);
+                            if i == n - 1 {
+                                last_value = ir.value;
+                            }
+                            if deferrable(&stdout_t) {
+                                direct_out.extend_from_slice(&ir.out);
+                            } else {
+                                match distribute_target(stdout_t, ir.out, false) {
+                                    Ok(Some(h)) => writer_threads.push(h),
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        loop_err = Some(e);
+                                        break;
+                                    }
+                                }
+                            }
+                            if deferrable(&stderr_t) {
+                                direct_err.extend_from_slice(&ir.err);
+                            } else {
+                                match distribute_target(stderr_t, ir.err, true) {
+                                    Ok(Some(h)) => writer_threads.push(h),
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        loop_err = Some(e);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            loop_err = Some(e);
+                            break;
+                        }
+                    }
+                }
+                StageKind::Internal(call) => {
+                    let input = match stdin_t.take_input_bytes() {
+                        Ok(b) => b,
+                        Err(e) => {
+                            loop_err = Some(e);
+                            break;
+                        }
+                    };
+                    let res = self.run_internal_stage_call(&call, stage, input, env);
+                    match res {
+                        Ok(ir) => {
+                            codes[i] = Some(ir.code);
+                            if i == n - 1 {
+                                last_value = ir.value;
+                            }
+                            if deferrable(&stdout_t) {
+                                direct_out.extend_from_slice(&ir.out);
+                            } else {
+                                match distribute_target(stdout_t, ir.out, false) {
+                                    Ok(Some(h)) => writer_threads.push(h),
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        loop_err = Some(e);
+                                        break;
+                                    }
+                                }
+                            }
+                            if deferrable(&stderr_t) {
+                                direct_err.extend_from_slice(&ir.err);
+                            } else {
+                                match distribute_target(stderr_t, ir.err, true) {
+                                    Ok(Some(h)) => writer_threads.push(h),
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        loop_err = Some(e);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            loop_err = Some(e);
+                            break;
+                        }
+                    }
+                }
+                StageKind::EnvAssign => {
+                    let mut applied = true;
+                    for assign in &stage.env_prefix {
+                        match self.eval_arg_word_no_glob(&assign.value, env) {
+                            Ok(val) => {
+                                if env_get(env, &assign.name).is_some() {
+                                    if let Err(e) =
+                                        env_assign(env, &assign.name, Value::text(val.clone()))
+                                    {
+                                        loop_err = Some(e);
+                                        applied = false;
+                                        break;
+                                    }
+                                } else if let Err(e) = env_define(
+                                    env,
+                                    &assign.name,
+                                    Value::text(val.clone()),
+                                    true,
+                                    true,
+                                    BindingKind::Let,
+                                    None,
+                                ) {
+                                    loop_err = Some(e);
+                                    applied = false;
+                                    break;
+                                }
+                                self.session.env_set(&assign.name, val);
+                            }
+                            Err(e) => {
+                                loop_err = Some(e);
+                                applied = false;
+                                break;
+                            }
+                        }
+                    }
+                    if applied {
+                        codes[i] = Some(0);
+                        if i == n - 1 {
+                            last_value = None;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(e) = loop_err {
+            for (_, mut c) in children {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            return Err(e);
+        }
+
+        // Release the parent's write end of capture pipes so reader threads can
+        // observe EOF after all children exit (otherwise wait/join would hang).
+        drop(cap_err_w);
+        drop(cap_out_w);
+        for w in inter_w.iter_mut() {
+            let _ = w.take();
+        }
+        for r in inter_r.iter_mut() {
+            let _ = r.take();
+        }
+
+        if background {
+            let last_pid = children.last().map(|(_, c)| c.id()).unwrap_or(0);
+            let bg_children: Vec<Child> = children.into_iter().map(|(_, c)| c).collect();
+            let job = if bg_children.is_empty() {
+                JobState {
+                    id: 0,
+                    pid: 0,
+                    children: Vec::new(),
+                    status: "done".into(),
+                    code: Some(0),
+                }
+            } else {
+                JobState {
+                    id: 0,
+                    pid: last_pid,
+                    children: bg_children,
+                    status: "running".into(),
+                    code: None,
+                }
+            };
+            let rc = self.session.allocate_job(job);
+            let _ = rc;
+            self.session.last_status = 0;
+            return Ok(CommandOutcome {
+                code: 0,
+                ..Default::default()
+            });
+        }
+
+        // wait for external children
+        for (idx, mut child) in children {
+            let st = child
+                .wait()
+                .map_err(|e| RuntimeError::new(format!("等待子进程失败: {}", e)))?;
+            codes[idx] = Some(mynux_command::exit_code(st));
+        }
+        for h in writer_threads {
+            let _ = h.join();
+        }
+        let out_bytes = if capture_enabled {
+            out_reader.and_then(|h| h.join().ok()).unwrap_or_default()
+        } else {
+            direct_out
+        };
+        let err_bytes = if capture_enabled {
+            err_reader.and_then(|h| h.join().ok()).unwrap_or_default()
+        } else {
+            direct_err
+        };
+        let code = codes[n - 1].unwrap_or(1);
+        self.session.last_status = code;
+
+        if mode == CaptureMode::Run || mode == CaptureMode::Capture {
+            Ok(CommandOutcome {
+                code,
+                stdout: out_bytes,
+                stderr: err_bytes,
+                last_value,
+            })
+        } else if auto_capture {
+            if !out_bytes.is_empty() {
+                self.emit_out_bytes(&out_bytes);
+            }
+            if !err_bytes.is_empty() {
+                self.emit_err_bytes(&err_bytes);
+            }
+            Ok(CommandOutcome {
+                code,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                last_value,
+            })
+        } else {
+            if !out_bytes.is_empty() {
+                self.emit_out_bytes(&out_bytes);
+            }
+            if !err_bytes.is_empty() {
+                self.emit_err_bytes(&err_bytes);
+            }
+            Ok(CommandOutcome {
+                code,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                last_value,
+            })
+        }
+    }
+
+    fn spawn_background_pipeline(
+        &mut self,
+        pipeline: &Pipeline,
+        env: &Env,
+    ) -> Result<Value, RuntimeError> {
+        let _ = self.execute_pipeline_override(pipeline, true, Some(CaptureMode::None), env)?;
+        Ok(match &self.session.last_job {
+            Some(j) => Value::Job(j.clone()),
+            None => Value::Null,
+        })
+    }
+
+    fn open_output(&self, path: &str, append: bool) -> Result<File, RuntimeError> {
+        let p = self.session.resolve_path(path);
+        let mut opts = OpenOptions::new();
+        opts.create(true).write(true);
+        if append {
+            opts.append(true);
+        } else {
+            opts.truncate(true);
+        }
+        opts.open(&p)
+            .map_err(|e| RuntimeError::new(format!("无法写入 '{}': {}", p.display(), e)))
+    }
+
+    // ------------------------------------------------------------------
+    // stage classification
+    // ------------------------------------------------------------------
+
+    fn classify_stage(&self, stage: &CommandStage, env: &Env) -> Result<StageKind, RuntimeError> {
+        let name = stage.name.as_str();
+        if stage.force_external {
+            if let Some(path) = self.resolve_external_path(name) {
+                return Ok(StageKind::External(ExternalInfo::Program { program: path }));
+            }
+            if is_shell_builtin_name(name) {
+                return Ok(StageKind::External(ExternalInfo::ShellBuiltin {
+                    name: name.to_string(),
+                }));
+            }
+            return Err(self.command_not_found(name));
+        }
+        if name.is_empty() {
+            // Standalone shell assignment (`X=hello` with no following command).
+            if !stage.env_prefix.is_empty() {
+                return Ok(StageKind::EnvAssign);
+            }
+            return Err(self.command_not_found(""));
+        }
+        if name == "shell" {
+            return Ok(StageKind::External(ExternalInfo::ShellString));
+        }
+        if name == "command" {
+            return Err(RuntimeError::new("command 后需要外部命令名"));
+        }
+        // A command containing a path separator is always a filesystem path,
+        // never a module/member dotted name (e.g. ./run.sh, ../a, /bin/echo).
+        // Only unqualified names go through dotted member resolution.
+        if name.contains('/') || name.contains('\\') {
+            if let Some(path) = self.resolve_external_path(name) {
+                return Ok(StageKind::External(ExternalInfo::Program { program: path }));
+            }
+            return Err(self.command_not_found(name));
+        }
+        if name.contains('.') {
+            let segs: Vec<&str> = name.split('.').collect();
+            if segs.iter().any(|s| s.is_empty()) {
+                return Err(RuntimeError::new(format!("无效命令名 '{}'", name)));
+            }
+            if let Some(first) = env_get(env, segs[0]) {
+                match &first {
+                    Value::Module(m) => {
+                        if segs.len() != 2 {
+                            return Err(RuntimeError::new(format!(
+                                "模块命令只支持 module.member 形式，遇到 '{}'",
+                                name
+                            )));
+                        }
+                        let export = module_get(m, segs[1]);
+                        match export {
+                            Some(v) => {
+                                return Ok(StageKind::Internal(InternalCall::ModuleMember {
+                                    module: m.name.clone(),
+                                    member: segs[1].to_string(),
+                                    value: v,
+                                }));
+                            }
+                            None => {
+                                return Err(RuntimeError::new(format!(
+                                    "模块 '{}' 没有公开成员 '{}'",
+                                    m.name, segs[1]
+                                )));
+                            }
+                        }
+                    }
+                    _ => {
+                        if segs.len() != 2 {
+                            return Err(RuntimeError::new(format!(
+                                "不支持多级成员命令 '{}'，请先用 let 取中间对象",
+                                name
+                            )));
+                        }
+                        return Ok(StageKind::Internal(InternalCall::Method {
+                            receiver: first,
+                            method: segs[1].to_string(),
+                        }));
+                    }
+                }
+            }
+            // std module shortcut without import
+            if segs.len() == 3 && segs[0] == "std" && is_std_module(segs[1]) {
+                if let Some(map) = std_module_exports(segs[1]) {
+                    if let Some(v) = map.get(segs[2]) {
+                        if let Value::Native(n) = v {
+                            return Ok(StageKind::Internal(InternalCall::Native(n.clone())));
+                        }
+                    }
+                }
+            }
+            if segs.len() == 2 && is_std_module(segs[0]) {
+                if let Some(map) = std_module_exports(segs[0]) {
+                    if let Some(v) = map.get(segs[1]) {
+                        if let Value::Native(n) = v {
+                            return Ok(StageKind::Internal(InternalCall::Native(n.clone())));
+                        }
+                    }
+                }
+            }
+            if let Some(path) = self.resolve_external_path(name) {
+                return Ok(StageKind::External(ExternalInfo::Program { program: path }));
+            }
+            return Err(self.command_not_found(name));
+        }
+        // single name
+        if let Some(val) = env_get(env, name) {
+            match val {
+                Value::Function(f) => return Ok(StageKind::Internal(InternalCall::Function(f))),
+                Value::Class(c) => return Ok(StageKind::Internal(InternalCall::Class(c))),
+                Value::Native(n) => return Ok(StageKind::Internal(InternalCall::Native(n))),
+                other => {
+                    let bare = stage.args.is_empty()
+                        && stage.redirects.is_empty()
+                        && stage.env_prefix.is_empty();
+                    if bare {
+                        return Ok(StageKind::Internal(InternalCall::Value(other)));
+                    }
+                    // A non-callable variable with arguments falls through to
+                    // builtin/external command resolution.
+                }
+            }
+        }
+        if is_builtin(name) || name == "true" || name == "false" {
+            return Ok(StageKind::Builtin(name.to_string()));
+        }
+        // Shell builtins that are not standalone executables (e.g. `type`,
+        // `local`) reach the system shell, mirroring the forced-external path.
+        if is_shell_builtin_name(name) {
+            return Ok(StageKind::External(ExternalInfo::ShellBuiltin {
+                name: name.to_string(),
+            }));
+        }
+        if let Some(path) = self.resolve_external_path(name) {
+            return Ok(StageKind::External(ExternalInfo::Program { program: path }));
+        }
+        Err(self.command_not_found(name))
+    }
+
+    fn command_not_found(&self, name: &str) -> RuntimeError {
+        // POSIX command-not-found exits 127; the catchable `error.code` and
+        // the uncaught process exit code must both be 127 (not folded to 1).
+        let mut err =
+            RuntimeError::with_code(format!("未找到命令 '{}'（PATH 中不存在）", name), 127);
+        err.cli_code = 127;
+        err.diag = Some(Diagnostic {
+            category: ErrorCategory::CommandError,
+            ..Diagnostic::default()
+        });
+        err
+    }
+
+    fn resolve_external_path(&self, name: &str) -> Option<PathBuf> {
+        let path_var = self.session.env_get("PATH").cloned();
+        let idx = PathIndex::from_path_var(path_var.as_deref(), self.session.cwd.clone());
+        // Command names may start with a tilde path (`~/bin/tool`).
+        if name == "~" || name.starts_with("~/") || name.starts_with("~\\") {
+            if let Some(home) = self.session.home_dir() {
+                let hs = home.to_string_lossy().to_string();
+                let expanded = if name == "~" {
+                    hs
+                } else {
+                    format!("{}{}", hs, &name[1..])
+                };
+                return idx.find_external(&expanded);
+            }
+        }
+        idx.find_external(name)
+    }
+
+    pub(crate) fn resolve_external_for_native(&self, name: &str) -> Result<PathBuf, RuntimeError> {
+        self.resolve_external_path(name)
+            .ok_or_else(|| self.command_not_found(name))
+    }
+
+    fn child_env_base(&self) -> Vec<(String, String)> {
+        let env = self.session.env_vec();
+        #[cfg(windows)]
+        let mut env = env;
+        #[cfg(windows)]
+        {
+            // BusyBox-w32 builds with wildcard expansion can re-expand argv
+            // that Mynux already expanded/quoted.  Mynux owns globbing, so ask
+            // BusyBox applets not to glob their command-line arguments.
+            env_override(&mut env, "BB_GLOBBING", "0".to_string());
+        }
+        env
+    }
+
+    fn build_external_spec(
+        &mut self,
+        stage: &CommandStage,
+        info: &ExternalInfo,
+        env: &Env,
+    ) -> Result<mynux_command::ExternalSpec, RuntimeError> {
+        let cmd_args = self.eval_args(&stage.args, env)?;
+        let mut str_args = Vec::with_capacity(cmd_args.len());
+        for a in &cmd_args {
+            str_args.push(
+                a.value
+                    .external_arg_string()
+                    .map_err(RuntimeError::type_error)?,
+            );
+        }
+        let mut env_vec = self.child_env_base();
+        for assign in &stage.env_prefix {
+            let val = self.eval_arg_word_no_glob(&assign.value, env)?;
+            env_override(&mut env_vec, &assign.name, val);
+        }
+        match info {
+            ExternalInfo::Program { program } => Ok(mynux_command::ExternalSpec::new(
+                program.clone(),
+                stage.name.clone(),
+                str_args,
+                self.session.cwd.clone(),
+                env_vec,
+            )),
+            ExternalInfo::ShellString | ExternalInfo::ShellBuiltin { .. } => {
+                let idx = PathIndex::from_path_var(
+                    self.session.env_get("PATH").map(|s| s.as_str()),
+                    self.session.cwd.clone(),
+                );
+                let (shell, posix) = find_system_shell(&idx)
+                    .ok_or_else(|| RuntimeError::new("找不到系统 Shell（sh / cmd.exe）"))?;
+                let script = match info {
+                    ExternalInfo::ShellString => {
+                        if str_args.is_empty() {
+                            String::new()
+                        } else if str_args.len() == 1 {
+                            str_args[0].clone()
+                        } else {
+                            str_args.join(" ")
+                        }
+                    }
+                    ExternalInfo::ShellBuiltin { name } => {
+                        let mut parts = vec![mynux_command::shell_quote(name, posix)];
+                        for a in &str_args {
+                            parts.push(mynux_command::shell_quote(a, posix));
+                        }
+                        parts.join(" ")
+                    }
+                    _ => unreachable!(),
+                };
+                let args = if posix {
+                    vec!["-c".to_string(), script]
+                } else {
+                    vec!["/C".to_string(), script]
+                };
+                Ok(mynux_command::ExternalSpec::new(
+                    shell,
+                    "shell".to_string(),
+                    args,
+                    self.session.cwd.clone(),
+                    env_vec,
+                ))
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // internal stage execution
+    // ------------------------------------------------------------------
+
+    fn run_internal_stage_builtin(
+        &mut self,
+        name: &str,
+        stage: &CommandStage,
+        input: Option<Vec<u8>>,
+        env: &Env,
+    ) -> Result<InternalResult, RuntimeError> {
+        self.io_stack.push(crate::IoCtx {
+            out: Vec::new(),
+            err: Vec::new(),
+        });
+        let had_input = matches!(input, Some(_));
+        if let Some(bytes) = input {
+            self.stdin_stack.push(bytes);
+        }
+        let result = (|| -> Result<(i32, Option<Value>), RuntimeError> {
+            let args = self.eval_args(&stage.args, env)?;
+            let code = self.exec_builtin(name, &args, env)?;
+            Ok((code, None))
+        })();
+        if had_input {
+            self.stdin_stack.pop();
+        }
+        let ctx = self.io_stack.pop().unwrap_or(crate::IoCtx {
+            out: Vec::new(),
+            err: Vec::new(),
+        });
+        match result {
+            Ok((code, value)) => Ok(InternalResult {
+                out: ctx.out,
+                err: ctx.err,
+                code,
+                value,
+            }),
+            Err(e) => {
+                // Builtin internal errors are runtime errors; surface them.
+                Err(e)
+            }
+        }
+    }
+
+    fn run_internal_stage_call(
+        &mut self,
+        call: &InternalCall,
+        stage: &CommandStage,
+        input: Option<Vec<u8>>,
+        env: &Env,
+    ) -> Result<InternalResult, RuntimeError> {
+        self.io_stack.push(crate::IoCtx {
+            out: Vec::new(),
+            err: Vec::new(),
+        });
+        let had_input = matches!(input, Some(_));
+        if let Some(bytes) = input {
+            self.stdin_stack.push(bytes);
+        }
+        let result = (|| -> Result<(i32, Option<Value>), RuntimeError> {
+            let value = match call {
+                InternalCall::Value(v) => {
+                    if !stage.args.is_empty() {
+                        return Err(RuntimeError::type_error(format!(
+                            "变量不是可调用对象，不能传参数（收到 {} 个参数）",
+                            stage.args.len()
+                        )));
+                    }
+                    Some(v.clone())
+                }
+                InternalCall::Function(f) => {
+                    let args = normalize_call_args(self.eval_args(&stage.args, env)?);
+                    Some(self.call_function(f, args, None, env)?)
+                }
+                InternalCall::Class(c) => {
+                    let args = normalize_call_args(self.eval_args(&stage.args, env)?);
+                    Some(self.construct_class(c, args, env)?)
+                }
+                InternalCall::Method { receiver, method } => {
+                    let args = normalize_call_args(self.eval_args(&stage.args, env)?);
+                    Some(self.call_member_value(receiver, method, args, env)?)
+                }
+                InternalCall::ModuleMember {
+                    module,
+                    member,
+                    value,
+                } => {
+                    let args = normalize_call_args(self.eval_args(&stage.args, env)?);
+                    if matches!(
+                        value,
+                        Value::Function(_) | Value::Native(_) | Value::Class(_)
+                    ) {
+                        Some(self.call_callable_value(
+                            value,
+                            args,
+                            env,
+                            &format!("{}.{}", module, member),
+                        )?)
+                    } else if args.is_empty()
+                        && matches!(
+                            value,
+                            Value::Null
+                                | Value::Bool(_)
+                                | Value::Int(_)
+                                | Value::Float(_)
+                                | Value::Text(_)
+                                | Value::List(_)
+                                | Value::Map(_)
+                                | Value::EnumDef(_)
+                                | Value::Enum(_)
+                        )
+                    {
+                        Some(value.clone())
+                    } else {
+                        return Err(RuntimeError::type_error(format!(
+                            "模块成员 '{}.{}' 不是可调用对象",
+                            module, member
+                        )));
+                    }
+                }
+                InternalCall::Native(n) => {
+                    let args = normalize_call_args(self.eval_args(&stage.args, env)?);
+                    Some(self.call_native(n, args, env)?)
+                }
+            };
+            Ok((0, value))
+        })();
+        if had_input {
+            self.stdin_stack.pop();
+        }
+        let ctx = self.io_stack.pop().unwrap_or(crate::IoCtx {
+            out: Vec::new(),
+            err: Vec::new(),
+        });
+        match result {
+            Ok((code, value)) => Ok(InternalResult {
+                out: ctx.out,
+                err: ctx.err,
+                code,
+                value,
+            }),
+            Err(e) => Err(e),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // builtin commands
+    // ------------------------------------------------------------------
+
+    fn exec_builtin(
+        &mut self,
+        name: &str,
+        args: &[CmdArg],
+        env: &Env,
+    ) -> Result<i32, RuntimeError> {
+        match name {
+            "echo" => {
+                let parts: Vec<String> = args.iter().map(|a| a.value.display_plain()).collect();
+                self.emit_out(&format!("{}\n", parts.join(" ")));
+                Ok(0)
+            }
+            "pwd" => {
+                self.emit_out(&format!("{}\n", self.session.cwd.display()));
+                Ok(0)
+            }
+            "cd" => {
+                let target = if args.is_empty() {
+                    match self.session.home_dir() {
+                        Some(h) => h,
+                        None => {
+                            self.emit_err("cd: 未设置 HOME/USERPROFILE，无法切换到家目录\n");
+                            return Ok(1);
+                        }
+                    }
+                } else {
+                    let s = args[0].value.display_plain();
+                    self.session.resolve_path(&s)
+                };
+                if target.is_dir() {
+                    self.session.set_cwd(target);
+                    Ok(0)
+                } else {
+                    self.emit_err(&format!(
+                        "cd: 无法进入 '{}': 不存在或不是目录\n",
+                        target.display()
+                    ));
+                    Ok(1)
+                }
+            }
+            "read" => {
+                if args.len() != 1 {
+                    self.emit_err("read: 需要 1 个变量名参数\n");
+                    return Ok(1);
+                }
+                let var = match &args[0].value {
+                    Value::Text(s) => s.as_ref().clone(),
+                    other => other.display_plain(),
+                };
+                if !is_identifier(&var) {
+                    self.emit_err(&format!("read: '{}' 不是合法变量名\n", var));
+                    return Ok(1);
+                }
+                let line_opt = self.read_stdin_line();
+                let (line, ok) = match line_opt {
+                    Some(l) => (l, true),
+                    None => (String::new(), false),
+                };
+                let exists = env_get(env, &var).is_some();
+                if exists {
+                    if let Err(e) = env_assign(env, &var, Value::text(line)) {
+                        self.emit_err(&format!("read: {}\n", e.message));
+                        return Ok(1);
+                    }
+                } else {
+                    env_define(
+                        env,
+                        &var,
+                        Value::text(line),
+                        true,
+                        false,
+                        BindingKind::Let,
+                        None,
+                    )?;
+                }
+                Ok(if ok { 0 } else { 1 })
+            }
+            "export" => {
+                let (var, val): (String, String) = if args.len() == 1 {
+                    let raw = args[0].value.display_plain();
+                    match raw.split_once('=') {
+                        Some((v, vv)) => (v.to_string(), vv.to_string()),
+                        None => {
+                            // Bare `export NAME` marks an existing shell var as exported.
+                            if !is_env_name(&raw) {
+                                self.emit_err(&format!("export: '{}' 不是合法环境变量名\n", raw));
+                                return Ok(1);
+                            }
+                            (
+                                raw.clone(),
+                                self.session.env_get(&raw).cloned().unwrap_or_default(),
+                            )
+                        }
+                    }
+                } else if args.len() == 2 {
+                    (args[0].value.display_plain(), args[1].value.display_plain())
+                } else {
+                    self.emit_err("export: 用法 export NAME=value 或 export NAME value\n");
+                    return Ok(1);
+                };
+                if !is_env_name(&var) {
+                    self.emit_err(&format!("export: '{}' 不是合法环境变量名\n", var));
+                    return Ok(1);
+                }
+                self.session.env_set(&var, val);
+                Ok(0)
+            }
+            "unset" => {
+                if args.len() != 1 {
+                    self.emit_err("unset: 需要 1 个环境变量名\n");
+                    return Ok(1);
+                }
+                let var = args[0].value.display_plain();
+                self.session.env_unset(&var);
+                Ok(0)
+            }
+            "exit" => {
+                let code = if args.is_empty() {
+                    0
+                } else {
+                    match arg_as_int(&args[0], "exit 退出码") {
+                        Ok(c) => c as i32,
+                        Err(e) => {
+                            self.emit_err(&format!("exit: {}\n", e.message));
+                            return Ok(1);
+                        }
+                    }
+                };
+                let code = code & 0xff;
+                self.pending_exit = Some(code);
+                Ok(code)
+            }
+            "true" => Ok(0),
+            "false" => Ok(1),
+            _ => Err(RuntimeError::new(format!("未实现的内建命令 '{}'", name))),
+        }
+    }
+
+    fn read_stdin_line(&mut self) -> Option<String> {
+        if let Some(buf) = self.stdin_stack.last_mut() {
+            if buf.is_empty() {
+                return None;
+            }
+            let nl = buf.iter().position(|b| *b == b'\n');
+            let line_bytes: Vec<u8>;
+            if let Some(idx) = nl {
+                line_bytes = buf.drain(..=idx).collect();
+            } else {
+                line_bytes = std::mem::take(buf);
+            }
+            let mut s = String::from_utf8_lossy(&line_bytes).to_string();
+            while s.ends_with('\n') || s.ends_with('\r') {
+                s.pop();
+            }
+            return Some(s);
+        }
+        let mut line = String::new();
+        let stdin = std::io::stdin();
+        match std::io::BufRead::read_line(&mut stdin.lock(), &mut line) {
+            Ok(0) => None,
+            Ok(_) => {
+                while line.ends_with('\n') || line.ends_with('\r') {
+                    line.pop();
+                }
+                Some(line)
+            }
+            Err(_) => None,
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // argument evaluation
+    // ------------------------------------------------------------------
+
+    pub(crate) fn eval_args(
+        &mut self,
+        args: &[Arg],
+        env: &Env,
+    ) -> Result<Vec<CmdArg>, RuntimeError> {
+        let mut out = Vec::new();
+        for arg in args {
+            match arg {
+                Arg::Expr(expr) => {
+                    let v = self.eval_expr(expr, env)?;
+                    out.push(CmdArg::value(v));
+                }
+                Arg::Spread(expr) => {
+                    let v = self.eval_expr(expr, env)?;
+                    match v {
+                        Value::List(l) => {
+                            for item in l.borrow().iter() {
+                                out.push(CmdArg::value(item.clone()));
+                            }
+                        }
+                        other => {
+                            return Err(RuntimeError::type_error(format!(
+                                "... 展开需要 List，实际为 {}",
+                                other.type_name()
+                            )));
+                        }
+                    }
+                }
+                Arg::Word(word) => {
+                    let mut vals = self.eval_word(word, env)?;
+                    out.append(&mut vals);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn eval_arg_word_no_glob(
+        &mut self,
+        arg: &Arg,
+        env: &Env,
+    ) -> Result<String, RuntimeError> {
+        match arg {
+            Arg::Word(w) => self.eval_word_plain_string(w, env),
+            Arg::Expr(e) => {
+                let v = self.eval_expr(e, env)?;
+                v.external_arg_string().map_err(RuntimeError::type_error)
+            }
+            Arg::Spread(_) => Err(RuntimeError::new("此处不能使用 ... 展开")),
+        }
+    }
+
+    fn eval_word_plain_string(&mut self, word: &Word, env: &Env) -> Result<String, RuntimeError> {
+        let mut s = String::new();
+        for part in &word.parts {
+            match part {
+                WordPart::Lit { text, .. } => s.push_str(text),
+                WordPart::Expand(vref) => {
+                    let v = self.eval_varref(vref, env)?;
+                    s.push_str(&self.value_for_interp(&v));
+                }
+                WordPart::CmdSubst(line) => {
+                    let out = self.execute_command_line_capture(line, env)?;
+                    if out.code != 0 {
+                        return Err(RuntimeError::command_error(
+                            format!(
+                                "命令替换退出码 {}：{}",
+                                out.code,
+                                String::from_utf8_lossy(&out.stderr).trim()
+                            ),
+                            out.code as i64,
+                        ));
+                    }
+                    s.push_str(&trim_command_output(&out.stdout));
+                }
+            }
+        }
+        Ok(s)
+    }
+
+    fn value_for_interp(&self, v: &Value) -> String {
+        match v {
+            Value::Text(s) => s.as_ref().clone(),
+            other => other.display_plain(),
+        }
+    }
+
+    fn eval_word(&mut self, word: &Word, env: &Env) -> Result<Vec<CmdArg>, RuntimeError> {
+        // Special case: a single $var / $(cmd) / word part preserves value type.
+        if word.parts.len() == 1 {
+            match &word.parts[0] {
+                WordPart::Expand(vref) => {
+                    let v = self.eval_varref(vref, env)?;
+                    // Unquoted variable expansion undergoes shell word splitting:
+                    // a Text that contains whitespace becomes multiple argv.
+                    if !word.quoted_any {
+                        if let Value::Text(s) = &v {
+                            let pieces: Vec<&str> = split_arg_words(s);
+                            if pieces.len() > 1 {
+                                return Ok(pieces
+                                    .into_iter()
+                                    .map(|p| CmdArg::text(p.to_string()))
+                                    .collect());
+                            }
+                        }
+                    }
+                    return Ok(vec![CmdArg {
+                        value: v,
+                        bare_ident: None,
+                        bare_number: None,
+                    }]);
+                }
+                WordPart::CmdSubst(line) => {
+                    let out = self.execute_command_line_capture(line, env)?;
+                    if out.code != 0 {
+                        return Err(RuntimeError::command_error(
+                            format!(
+                                "命令替换退出码 {}：{}",
+                                out.code,
+                                String::from_utf8_lossy(&out.stderr).trim()
+                            ),
+                            out.code as i64,
+                        ));
+                    }
+                    return Ok(vec![CmdArg::text(trim_command_output(&out.stdout))]);
+                }
+                WordPart::Lit {
+                    text,
+                    quoted: false,
+                } => {
+                    // Tilde expansion for ~ and ~/...
+                    let mut s = text.clone();
+                    if s == "~" || s.starts_with("~/") || s.starts_with("~\\") {
+                        if let Some(home) = self.session.home_dir() {
+                            let hs = home.to_string_lossy().to_string();
+                            if s == "~" {
+                                s = hs;
+                            } else {
+                                let rest = &s[1..];
+                                s = format!("{}{}", hs, rest);
+                            }
+                        }
+                    }
+                    if word.quoted_any == false && has_glob_meta(&s) {
+                        let matches = glob_expand(&s, &self.session.cwd);
+                        return Ok(matches.into_iter().map(CmdArg::text).collect());
+                    }
+                    // A dotted bare word whose prefix names a declared enum
+                    // definition resolves to the enum variant: `Color.Red` is the
+                    // enum value, `Color.Missing` raises an unknown-variant error.
+                    // A dotted word that does not name a bound enum definition
+                    // stays a plain Text (e.g. ordinary `foo.bar`).
+                    if let Some(dot) = s.find('.') {
+                        let prefix = &s[..dot];
+                        let member = &s[dot + 1..];
+                        if !prefix.is_empty() && !member.is_empty() {
+                            if let Some(base) = env_get(env, prefix) {
+                                if matches!(&base, Value::EnumDef(_)) {
+                                    let v = self.auto_member(&base, member, env)?;
+                                    return Ok(vec![CmdArg {
+                                        value: v,
+                                        bare_ident: None,
+                                        bare_number: None,
+                                    }]);
+                                }
+                            }
+                        }
+                    }
+                    let bare_ident = if word.bare_ident.is_some() {
+                        word.bare_ident.clone()
+                    } else {
+                        None
+                    };
+                    let bare_number = classify_number_literal(&s);
+                    return Ok(vec![CmdArg {
+                        value: Value::text(s),
+                        bare_ident,
+                        bare_number,
+                    }]);
+                }
+                WordPart::Lit { text, quoted: true } => {
+                    let bare_number = if !word.quoted_any {
+                        classify_number_literal(text)
+                    } else {
+                        None
+                    };
+                    let _ = bare_number;
+                    return Ok(vec![CmdArg::text(text.clone())]);
+                }
+            }
+        }
+        // Multi-part word (including double-quoted interpolation)
+        let s = self.eval_word_plain_string(word, env)?;
+        let mut s = s;
+        if !word.quoted_any && (s == "~" || s.starts_with("~/") || s.starts_with("~\\")) {
+            if let Some(home) = self.session.home_dir() {
+                let hs = home.to_string_lossy().to_string();
+                if s == "~" {
+                    s = hs;
+                } else {
+                    let rest = &s[1..];
+                    s = format!("{}{}", hs, rest);
+                }
+            }
+        }
+        if !word.quoted_any && has_glob_meta(&s) {
+            let matches = glob_expand(&s, &self.session.cwd);
+            return Ok(matches.into_iter().map(CmdArg::text).collect());
+        }
+        // Same dotted bare-word enum resolution as the single-Lit branch: a word
+        // whose prefix names a declared enum definition resolves to the variant
+        // (`Color.Red`), while an unknown variant (`Color.Missing`) errors.
+        // Non-enum dotted words stay Text.
+        if !word.quoted_any {
+            if let Some(dot) = s.find('.') {
+                let prefix = &s[..dot];
+                let member = &s[dot + 1..];
+                if !prefix.is_empty() && !member.is_empty() {
+                    if let Some(base) = env_get(env, prefix) {
+                        if matches!(&base, Value::EnumDef(_)) {
+                            let v = self.auto_member(&base, member, env)?;
+                            return Ok(vec![CmdArg {
+                                value: v,
+                                bare_ident: None,
+                                bare_number: None,
+                            }]);
+                        }
+                    }
+                }
+            }
+        }
+        // Unquoted multi-part words also undergo shell word splitting.
+        if !word.quoted_any && split_arg_words(&s).len() > 1 {
+            return Ok(split_arg_words(&s)
+                .into_iter()
+                .map(|p| CmdArg::text(p.to_string()))
+                .collect());
+        }
+        let bare_number = if !word.quoted_any && word.literal.is_some() {
+            classify_number_literal(&s)
+        } else {
+            None
+        };
+        let bare_ident = if word.parts.len() == 1 {
+            word.bare_ident.clone()
+        } else {
+            None
+        };
+        Ok(vec![CmdArg {
+            value: Value::text(s),
+            bare_ident,
+            bare_number,
+        }])
+    }
+
+    fn eval_varref(&mut self, vref: &VarRef, env: &Env) -> Result<Value, RuntimeError> {
+        let mut base = if vref.is_status {
+            Value::Int(self.session.last_status as i64)
+        } else if let Some(v) = env_get(env, &vref.name) {
+            v
+        } else if vref.name == "status" {
+            Value::Int(self.session.last_status as i64)
+        } else if vref.name == "last_job" {
+            match &self.session.last_job {
+                Some(j) => Value::Job(j.clone()),
+                None => Value::Null,
+            }
+        } else if let Some(ev) = self.session.env_get(&vref.name) {
+            Value::text(ev.clone())
+        } else if vref.name == "HOME" {
+            match self.session.home_dir() {
+                Some(h) => Value::text(h.to_string_lossy().to_string()),
+                None => Value::text(""),
+            }
+        } else if vref.fields.is_empty() {
+            // Shell semantics: unset variable in a command argument expands to empty.
+            Value::text("")
+        } else {
+            return Err(RuntimeError::new(format!(
+                "命令参数 ${} 引用了未定义变量",
+                vref.name
+            )));
+        };
+        for f in &vref.fields {
+            base = self.auto_member(&base, f, env)?;
+        }
+        Ok(base)
+    }
+
+    fn eval_redirects(
+        &mut self,
+        redirects: &[Redirect],
+        env: &Env,
+    ) -> Result<Vec<RedirSpec>, RuntimeError> {
+        let mut out = Vec::new();
+        for r in redirects {
+            match r {
+                Redirect::Out(arg, _) => {
+                    out.push(RedirSpec::Out(self.eval_arg_word_no_glob(arg, env)?))
+                }
+                Redirect::Append(arg, _) => {
+                    out.push(RedirSpec::Append(self.eval_arg_word_no_glob(arg, env)?))
+                }
+                Redirect::In(arg, _) => {
+                    out.push(RedirSpec::In(self.eval_arg_word_no_glob(arg, env)?))
+                }
+                Redirect::Err(arg, _) => {
+                    out.push(RedirSpec::Err(self.eval_arg_word_no_glob(arg, env)?))
+                }
+                Redirect::ErrAppend(arg, _) => {
+                    out.push(RedirSpec::ErrAppend(self.eval_arg_word_no_glob(arg, env)?))
+                }
+                Redirect::ErrToOut(_) => out.push(RedirSpec::ErrToOut),
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn run_process_native(
+        &mut self,
+        mode: CaptureMode,
+        cmd: &str,
+        args: Vec<String>,
+    ) -> Result<Value, RuntimeError> {
+        let program = self.resolve_external_for_native(cmd)?;
+        let env = self.child_env_base();
+        let spec = mynux_command::ExternalSpec::new(
+            program,
+            cmd.to_string(),
+            args,
+            self.session.cwd.clone(),
+            env,
+        );
+        match mode {
+            CaptureMode::None => {
+                let child = mynux_command::spawn_inherit(&spec, true)
+                    .map_err(|e| RuntimeError::new(format!("启动 '{}' 失败: {}", cmd, e)))?;
+                let pid = child.id();
+                let job = JobState {
+                    id: 0,
+                    pid,
+                    children: vec![child],
+                    status: "running".into(),
+                    code: None,
+                };
+                let rc = self.session.allocate_job(job);
+                self.session.last_status = 0;
+                Ok(Value::Job(rc))
+            }
+            CaptureMode::Capture | CaptureMode::Run => {
+                let child = mynux_command::spawn_external(
+                    &spec,
+                    Stdio::inherit(),
+                    Stdio::piped(),
+                    Stdio::piped(),
+                )
+                .map_err(|e| RuntimeError::new(format!("启动 '{}' 失败: {}", cmd, e)))?;
+                let out = child
+                    .wait_with_output()
+                    .map_err(|e| RuntimeError::new(format!("等待 '{}' 失败: {}", cmd, e)))?;
+                let code = mynux_command::exit_code(out.status);
+                self.session.last_status = code;
+                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+                if mode == CaptureMode::Run {
+                    return Ok(Value::ProcessResult(Rc::new(ProcessResultValue {
+                        code: code as i64,
+                        stdout,
+                        stderr,
+                    })));
+                }
+                if code != 0 {
+                    let detail = stderr.trim();
+                    let msg = if detail.is_empty() {
+                        format!("命令 '{}' 退出码 {}", cmd, code)
+                    } else {
+                        format!("命令 '{}' 退出码 {}：{}", cmd, code, detail)
+                    };
+                    return Err(RuntimeError::command_error(msg, code as i64));
+                }
+                Ok(Value::text(
+                    stdout
+                        .trim_end_matches(|c| c == '\n' || c == '\r')
+                        .to_string(),
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn duplicate_parent_stdout() -> Result<Stdio, RuntimeError> {
+    use std::os::unix::io::FromRawFd;
+    extern "C" {
+        fn dup(fd: i32) -> i32;
+    }
+    let fd = unsafe { dup(1) };
+    if fd < 0 {
+        Err(RuntimeError::new("dup(1) 失败"))
+    } else {
+        let f = unsafe { std::fs::File::from_raw_fd(fd) };
+        Ok(Stdio::from(f))
+    }
+}
+
+#[cfg(windows)]
+fn duplicate_parent_stdout() -> Result<Stdio, RuntimeError> {
+    use std::ffi::c_void;
+    use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(nstdhandle: u32) -> *mut c_void;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn DuplicateHandle(
+            h_source_process: *mut c_void,
+            h_source: *mut c_void,
+            h_target_process: *mut c_void,
+            lp_target: *mut *mut c_void,
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_options: u32,
+        ) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const DUPLICATE_SAME_ACCESS: u32 = 2;
+    unsafe {
+        let src = GetStdHandle(STD_OUTPUT_HANDLE);
+        if src.is_null() || src == (-1isize as *mut c_void) {
+            return Err(RuntimeError::new("无法取得父进程 stdout 句柄"));
+        }
+        let cur = GetCurrentProcess();
+        let mut dup: *mut c_void = std::ptr::null_mut();
+        let ok = DuplicateHandle(cur, src, cur, &mut dup, 0, 0, DUPLICATE_SAME_ACCESS);
+        if ok == 0 || dup.is_null() {
+            return Err(RuntimeError::new("DuplicateHandle(stdout) 失败"));
+        }
+        let owned = OwnedHandle::from_raw_handle(dup as RawHandle);
+        Ok(Stdio::from(owned))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn duplicate_parent_stdout() -> Result<Stdio, RuntimeError> {
+    Ok(Stdio::inherit())
+}
+
+fn distribute_target(
+    target: FdTarget,
+    bytes: Vec<u8>,
+    is_err: bool,
+) -> Result<Option<thread::JoinHandle<()>>, RuntimeError> {
+    match target {
+        FdTarget::Null => Ok(None),
+        FdTarget::InheritOut => {
+            if is_err {
+                // 2>&1 on an internal stage when stdout is inherited.
+                let mut so = std::io::stdout();
+                let _ = so.write_all(&bytes);
+                let _ = so.flush();
+            } else {
+                let mut so = std::io::stdout();
+                let _ = so.write_all(&bytes);
+                let _ = so.flush();
+            }
+            Ok(None)
+        }
+        FdTarget::InheritErr => {
+            let mut se = std::io::stderr();
+            let _ = se.write_all(&bytes);
+            let _ = se.flush();
+            Ok(None)
+        }
+        FdTarget::InheritIn => {
+            let _ = is_err;
+            Ok(None)
+        }
+        FdTarget::File(mut f) => {
+            f.write_all(&bytes)
+                .map_err(|e| RuntimeError::new(format!("写入重定向文件失败: {}", e)))?;
+            Ok(None)
+        }
+        FdTarget::Write(w) => {
+            let h = thread::spawn(move || {
+                let mut w = w;
+                let _ = w.write_all(&bytes);
+            });
+            Ok(Some(h))
+        }
+        FdTarget::Read(_) => Err(RuntimeError::new("内部错误：不能写入只读管道")),
+    }
+}
+
+fn env_override(env: &mut Vec<(String, String)>, name: &str, value: String) {
+    env.retain(|(k, _)| k != name);
+    #[cfg(windows)]
+    env.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+    env.push((name.to_string(), value));
+}
+
+fn classify_number_literal(s: &str) -> Option<NumberKind> {
+    if s.is_empty() {
+        return None;
+    }
+    if s.parse::<i64>().is_ok() {
+        return Some(NumberKind::Int);
+    }
+    if s.contains('.') && s.parse::<f64>().is_ok() {
+        return Some(NumberKind::Float);
+    }
+    None
+}
+
+fn is_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c == '_' || c.is_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|c| c == '_' || c.is_alphanumeric())
+}
+
+fn is_env_name(s: &str) -> bool {
+    is_identifier(s)
+}
+
+/// Split an unquoted expanded word on spaces only (newlines/tabs stay in the
+/// argument, matching the established Mynux contract for multiline variables).
+fn split_arg_words(s: &str) -> Vec<&str> {
+    s.split(' ').filter(|p| !p.is_empty()).collect()
+}
+
+// Keep a use of HashMap import for future job table helpers.
+#[allow(dead_code)]
+type _JobMap = HashMap<u64, Rc<std::cell::RefCell<JobState>>>;

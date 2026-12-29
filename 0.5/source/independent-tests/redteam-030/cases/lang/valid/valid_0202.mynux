@@ -1,0 +1,11 @@
+function main {
+    let s "한글"
+    echo "len:" (s.len)
+    echo "contains:" (s.contains "a")
+    for ch in s {
+        echo "ch:" $ch
+    }
+    let parts s.split " "
+    echo "parts:" $parts
+    echo "join:" (parts.join "-")
+}

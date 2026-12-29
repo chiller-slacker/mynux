@@ -1,0 +1,3 @@
+function main {
+    set missing_var 1
+}

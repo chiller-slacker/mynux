@@ -1,0 +1,1 @@
+printf '%s\n' --type=interface x-enum-y a/b#c

@@ -1,0 +1,1 @@
+sh -c 'echo O; echo E >&2' 2>&1 | sort

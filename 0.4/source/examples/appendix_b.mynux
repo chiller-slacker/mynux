@@ -1,0 +1,37 @@
+module app.main
+
+import std.fs
+import std.text
+
+class Repo {
+    field path Text
+
+    constructor path:Text {
+        set self.path path
+    }
+
+    method rust_files returns:List {
+        let result run find $self.path -name "*.rs"
+        let lines result.stdout.lines
+        return lines
+    }
+}
+
+pub function main {
+    let repo Repo "crates/mynux-ast"
+    let files repo.rust_files
+
+    for file in files {
+        echo $file
+    }
+
+    let count capture ls -la crates/mynux-ast/src | grep ".rs" | wc -l
+    echo "count:" $count
+
+    try {
+        let config capture cat mynux.toml
+        echo "toml:" (config.trim)
+    } catch error {
+        echo "config error:" $error.message
+    }
+}

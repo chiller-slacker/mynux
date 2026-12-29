@@ -1,0 +1,11 @@
+function isEven n:Int returns:Bool {
+    if n == 0 { return true }
+    return (isOdd (n - 1))
+}
+function isOdd n:Int returns:Bool {
+    if n == 0 { return false }
+    return (isEven (n - 1))
+}
+function main {
+    echo "even10:" (isEven 10) "odd7:" (isOdd 7)
+}

@@ -1,0 +1,10 @@
+div: 3 mod: 1
+neg-div: -3 neg-mod: -1
+wrap: -9223372036854775808
+min-div: -9223372036854775808
+inner: 20
+outer: 10
+scalar: 5 returned: 105
+list: 1,2,4 map-added: 105
+object: 9
+closure: 12

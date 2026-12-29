@@ -1,0 +1,1 @@
+printf '%s\n' $(printf 'x\ny\n' | sort)

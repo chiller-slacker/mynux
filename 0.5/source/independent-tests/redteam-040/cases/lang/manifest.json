@@ -1,0 +1,298 @@
+[
+  {
+    "id": "jit_arith",
+    "group": "jit",
+    "family": "arith",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": ""
+  },
+  {
+    "id": "jit_wrap",
+    "group": "jit",
+    "family": "int-boundary",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": ""
+  },
+  {
+    "id": "jit_control",
+    "group": "jit",
+    "family": "control-flow",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": ""
+  },
+  {
+    "id": "jit_recursion",
+    "group": "jit",
+    "family": "recursion",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": ""
+  },
+  {
+    "id": "jit_mutual",
+    "group": "jit",
+    "family": "mutual-recursion",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": ""
+  },
+  {
+    "id": "jit_text",
+    "group": "jit",
+    "family": "text",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": ""
+  },
+  {
+    "id": "jit_bool",
+    "group": "jit",
+    "family": "bool",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": ""
+  },
+  {
+    "id": "jit_inert",
+    "group": "jit",
+    "family": "inert-chunk",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": ""
+  },
+  {
+    "id": "native_bool_cmp",
+    "group": "jit",
+    "family": "native-bool-erasure",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": "最小复现：native 把比较 Bool 渲染为 1/0（run/vm 为 true/false）"
+  },
+  {
+    "id": "native_main_bool_return",
+    "group": "guard",
+    "family": "entry-return-type",
+    "expect_exit": 2,
+    "vm_compatible": true,
+    "note": "main 返回 Bool → CLI TypeError: main 必须返回 Int 或 Null，实际返回 Bool，exit2；native 编译前 Unsupported 回退完整 run"
+  },
+  {
+    "id": "jit_nested_local",
+    "group": "jit",
+    "family": "local-variant",
+    "expect_exit": 0,
+    "vm_compatible": false,
+    "note": "嵌套函数闭包（VM 子集外，单列 SKIP）"
+  },
+  {
+    "id": "g_type_param_int",
+    "group": "guard",
+    "family": "type-guard",
+    "expect_exit": 2,
+    "vm_compatible": true,
+    "note": "Int 形参收到 Text → TypeError exit2"
+  },
+  {
+    "id": "g_type_param_text",
+    "group": "guard",
+    "family": "type-guard",
+    "expect_exit": 2,
+    "vm_compatible": true,
+    "note": "Text 形参收到 Int → TypeError exit2"
+  },
+  {
+    "id": "g_return_mismatch",
+    "group": "guard",
+    "family": "type-guard",
+    "expect_exit": 2,
+    "vm_compatible": true,
+    "note": "返回类型 Int 给 Text → TypeError exit2"
+  },
+  {
+    "id": "g_local_shadow",
+    "group": "guard",
+    "family": "binding",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": "块内遮蔽外层，两端一致"
+  },
+  {
+    "id": "g_text_eq_cross",
+    "group": "guard",
+    "family": "type-guard",
+    "expect_exit": 2,
+    "vm_compatible": true,
+    "note": "Int 与 Text 相等比较 → TypeError exit2"
+  },
+  {
+    "id": "g_bool_and_nonbool",
+    "group": "guard",
+    "family": "type-guard",
+    "expect_exit": 2,
+    "vm_compatible": true,
+    "note": "and 右操作数非 Bool → TypeError exit2"
+  },
+  {
+    "id": "g_bool_add",
+    "group": "guard",
+    "family": "type-guard",
+    "expect_exit": 2,
+    "vm_compatible": true,
+    "note": "Bool 加法 → TypeError exit2"
+  },
+  {
+    "id": "g_condition_nonbool",
+    "group": "guard",
+    "family": "type-guard",
+    "expect_exit": 2,
+    "vm_compatible": true,
+    "note": "if 条件非 Bool → TypeError exit2"
+  },
+  {
+    "id": "g_min_div",
+    "group": "guard",
+    "family": "int-boundary",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": "MIN / -1、MIN % -1、MIN 取负，回绕约定 exit0"
+  },
+  {
+    "id": "g_div_zero_caught",
+    "group": "guard",
+    "family": "div-zero",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": "Int 除零被捕获 exit0"
+  },
+  {
+    "id": "g_mod_zero_caught",
+    "group": "guard",
+    "family": "div-zero",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": "Int 模零被捕获 exit0"
+  },
+  {
+    "id": "g_div_zero_uncaught",
+    "group": "guard",
+    "family": "div-zero",
+    "expect_exit": 1,
+    "vm_compatible": true,
+    "note": "未捕获 Int 除零 exit1"
+  },
+  {
+    "id": "g_mod_zero_uncaught",
+    "group": "guard",
+    "family": "div-zero",
+    "expect_exit": 1,
+    "vm_compatible": true,
+    "note": "未捕获 Int 模零 exit1"
+  },
+  {
+    "id": "g_neg_mod",
+    "group": "guard",
+    "family": "int-boundary",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": "负数整除向零截断，取余符号跟随被除数"
+  },
+  {
+    "id": "g_param_int_mismatch_call",
+    "group": "guard",
+    "family": "type-guard",
+    "expect_exit": 2,
+    "vm_compatible": true,
+    "note": "多参 Int 形参收到 Text → TypeError exit2"
+  },
+  {
+    "id": "gc_list_self",
+    "group": "gc",
+    "family": "cyclic-list",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": "自环 List 活跃根，显示/自相等不崩"
+  },
+  {
+    "id": "gc_map_self",
+    "group": "gc",
+    "family": "cyclic-map",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": "自环 Map 活跃根"
+  },
+  {
+    "id": "gc_obj_self",
+    "group": "gc",
+    "family": "cyclic-object",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": "自环 Object 活跃根"
+  },
+  {
+    "id": "gc_cross",
+    "group": "gc",
+    "family": "cyclic-cross",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": "List/Map 交叉环"
+  },
+  {
+    "id": "gc_closure",
+    "group": "gc",
+    "family": "closure",
+    "expect_exit": 0,
+    "vm_compatible": false,
+    "note": "闭包捕获外层（VM 子集外，单列 SKIP）"
+  },
+  {
+    "id": "gc_closure_nested",
+    "group": "gc",
+    "family": "closure",
+    "expect_exit": 0,
+    "vm_compatible": false,
+    "note": "嵌套闭包链（VM 子集外，单列 SKIP）"
+  },
+  {
+    "id": "gc_exception",
+    "group": "gc",
+    "family": "exception",
+    "expect_exit": 0,
+    "vm_compatible": false,
+    "note": "import std.collections，VM 子集外单列 SKIP"
+  },
+  {
+    "id": "gc_loop_alloc",
+    "group": "gc",
+    "family": "loop-alloc",
+    "expect_exit": 0,
+    "vm_compatible": false,
+    "note": "import std.collections，VM 子集外单列 SKIP"
+  },
+  {
+    "id": "gc_obj_closure",
+    "group": "gc",
+    "family": "cyclic-closure",
+    "expect_exit": 0,
+    "vm_compatible": false,
+    "note": "Object 持有闭包（VM 子集外，单列 SKIP）"
+  },
+  {
+    "id": "gc_rec_depth",
+    "group": "gc",
+    "family": "deep-recursion",
+    "expect_exit": 0,
+    "vm_compatible": true,
+    "note": "深递归：限内 exit0，超限被捕获 exit0"
+  },
+  {
+    "id": "gc_mutual_recur",
+    "group": "gc",
+    "family": "mutual-recur",
+    "expect_exit": 0,
+    "vm_compatible": false,
+    "note": "import std.collections，VM 子集外单列 SKIP"
+  }
+]

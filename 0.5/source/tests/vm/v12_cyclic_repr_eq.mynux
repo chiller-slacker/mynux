@@ -1,0 +1,11 @@
+function main {
+    let a collections.list 0
+    collections.push $a $a
+    let b collections.list 0
+    collections.push $b $b
+    echo "eq:" (a == b)
+    echo "self:" (a == a)
+    let m collections.map "self" 1
+    collections.set $m "self" $m
+    echo $m
+}

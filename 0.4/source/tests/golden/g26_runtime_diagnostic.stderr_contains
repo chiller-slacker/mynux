@@ -1,0 +1,7 @@
+TypeError:
+:2:
+let bad 1 + "x"
+^
+at function inner
+at function outer
+at function main

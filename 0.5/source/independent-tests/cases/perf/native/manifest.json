@@ -1,0 +1,128 @@
+[
+  {
+    "id": "pn_arith",
+    "category": "pure",
+    "note": "类型化 Int 形参/返回，算术与函数调用",
+    "vm_compatible": true
+  },
+  {
+    "id": "pn_cmp",
+    "category": "pure",
+    "note": "Bool 返回，比较运算",
+    "vm_compatible": true
+  },
+  {
+    "id": "pn_loop",
+    "category": "pure",
+    "note": "while 累加，无 break/continue",
+    "vm_compatible": true
+  },
+  {
+    "id": "pn_nested",
+    "category": "pure",
+    "note": "嵌套 while + 内层分支计数",
+    "vm_compatible": true
+  },
+  {
+    "id": "pn_text",
+    "category": "pure",
+    "note": "Text 字面量与 Int 混排 echo",
+    "vm_compatible": true
+  },
+  {
+    "id": "pn_bool",
+    "category": "pure",
+    "note": "Bool 局部与 and/or/not",
+    "vm_compatible": true
+  },
+  {
+    "id": "pn_recursion",
+    "category": "pure",
+    "note": "类型化递归 factorial",
+    "vm_compatible": true
+  },
+  {
+    "id": "pn_cmp_chain",
+    "category": "pure",
+    "note": "多路 CmpBranch：等于/不等/大于/小于/大于等于/小于等于",
+    "vm_compatible": true
+  },
+  {
+    "id": "pf_list",
+    "category": "fallback",
+    "note": "List 容器：native 拒绝并回退 tree",
+    "vm_compatible": true
+  },
+  {
+    "id": "pf_map",
+    "category": "fallback",
+    "note": "Map 容器：native 拒绝并回退 tree",
+    "vm_compatible": true
+  },
+  {
+    "id": "pf_closure",
+    "category": "fallback",
+    "note": "返回闭包/嵌套函数：native 拒绝并回退 tree；VM 子集同样不支持闭包",
+    "vm_compatible": false
+  },
+  {
+    "id": "pf_try",
+    "category": "fallback",
+    "note": "throw / try-catch 异常：native 拒绝并回退 tree",
+    "vm_compatible": true
+  },
+  {
+    "id": "pf_untyped",
+    "category": "fallback",
+    "note": "未类型化形参：native 保守拒绝并回退 tree",
+    "vm_compatible": true
+  },
+  {
+    "id": "pf_text_param",
+    "category": "fallback",
+    "note": "Text 形参：native 形参仅 Int/Bool，回退 tree",
+    "vm_compatible": true
+  },
+  {
+    "id": "pf_builtin",
+    "category": "fallback",
+    "note": "Text 内建方法 trim：native 子集不含 BuiltinCall，回退 tree",
+    "vm_compatible": true
+  },
+  {
+    "id": "pf_div_zero",
+    "category": "fallback",
+    "note": "除零经 try-catch：含处理器 op，native 回退 tree",
+    "vm_compatible": true
+  },
+  {
+    "id": "pi_wrap_max",
+    "category": "i64",
+    "note": "INT64_MAX + 1 回绕",
+    "vm_compatible": true
+  },
+  {
+    "id": "pi_wrap_min",
+    "category": "i64",
+    "note": "INT64_MIN 取负仍为 MIN（两补码）",
+    "vm_compatible": true
+  },
+  {
+    "id": "pi_min_div_neg1",
+    "category": "i64",
+    "note": "MIN / -1 陷阱：被守卫拦下，交回解释器",
+    "vm_compatible": true
+  },
+  {
+    "id": "pi_mul_overflow",
+    "category": "i64",
+    "note": "1000000 * 1000000 回绕",
+    "vm_compatible": true
+  },
+  {
+    "id": "pi_signed_div",
+    "category": "i64",
+    "note": "有符号整除/取模正负号",
+    "vm_compatible": true
+  }
+]

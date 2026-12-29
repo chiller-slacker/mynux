@@ -1,0 +1,7 @@
+printf '%s\n' "val$(printf hi)#tail"
+printf '%s\n' val$(printf hi)#tail
+printf '%s\n' "--color=#fff"
+printf '%s\n' a/b#c ./x#y
+printf foo\
+bar
+printf '\n'

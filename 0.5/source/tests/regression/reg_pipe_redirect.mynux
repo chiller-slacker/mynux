@@ -1,0 +1,6 @@
+printf 'a\nb\n' > in.txt
+printf 'c\n' >> in.txt
+cat in.txt | grep b > out.txt
+cat out.txt
+wc -l < in.txt
+cat < in.txt | tr a-z A-Z | grep B

@@ -1,0 +1,5 @@
+enum A { X }
+enum B { X }
+function main {
+    echo (A.X == B.X)
+}

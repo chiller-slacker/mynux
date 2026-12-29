@@ -1,0 +1,27 @@
+function fib n:Int returns:Int {
+    if n < 2 {
+        return n
+    }
+    return (fib (n - 1)) + (fib (n - 2))
+}
+
+function gcd a:Int b:Int returns:Int {
+    if b == 0 {
+        return a
+    }
+    return gcd b (a % b)
+}
+
+function main {
+    let i 0
+    let acc 0
+    while i < 6 {
+        set i i + 1
+        if i % 2 == 0 {
+            set acc acc + i
+        }
+    }
+    echo "fib:" (fib 10) "gcd:" (gcd 48 18) "acc:" $acc
+    echo "eq:" (3 == 3) "ne:" (3 != 4) "cmp:" (5 > 2)
+    echo "bool:" (true and false or true) "not:" (not false)
+}

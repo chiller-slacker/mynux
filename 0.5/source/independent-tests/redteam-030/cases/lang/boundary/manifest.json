@@ -1,0 +1,1289 @@
+[
+  {
+    "id": "b_type_01",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "Int+Text",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_02",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "Float+Int",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_03",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "Text+Int",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_04",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "and 右操作数非 Bool",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_05",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "不同类型比较",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_06",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "条件非 Bool",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_07",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "Text 乘法",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_08",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "参数标注类型不符",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_09",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "返回类型不符",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_10",
+    "category": "type-error",
+    "expect_exit": 0,
+    "note": "Null 与非 Null 比较为 false（实现约定）",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_11",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "List 与 Text 相加",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_12",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "Float 与 Int 相减",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_13",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "Text 与 Int 比较",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_14",
+    "category": "type-error",
+    "expect_exit": 1,
+    "note": "null 成员访问",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_15",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "Bool 加法",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_16",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "Map 算术",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_17",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "Float 与 Int 相等比较",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_type_18",
+    "category": "type-error",
+    "expect_exit": 2,
+    "note": "List 与 Text 相等",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "type-error"
+    ]
+  },
+  {
+    "id": "b_div_01",
+    "category": "div-zero",
+    "expect_exit": 0,
+    "note": "Int /0 被捕获",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "div-zero"
+    ]
+  },
+  {
+    "id": "b_div_02",
+    "category": "div-zero",
+    "expect_exit": 0,
+    "note": "Int %0 被捕获",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "div-zero"
+    ]
+  },
+  {
+    "id": "b_div_03",
+    "category": "div-zero",
+    "expect_exit": 0,
+    "note": "Float /0.0 被捕获",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "div-zero"
+    ]
+  },
+  {
+    "id": "b_div_04",
+    "category": "div-zero",
+    "expect_exit": 0,
+    "note": "Float %0.0 被捕获",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "div-zero"
+    ]
+  },
+  {
+    "id": "b_div_05",
+    "category": "div-zero",
+    "expect_exit": 1,
+    "note": "未捕获 Int 除零",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "div-zero"
+    ]
+  },
+  {
+    "id": "b_div_06",
+    "category": "div-zero",
+    "expect_exit": 1,
+    "note": "未捕获 Int 取余除零",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "div-zero"
+    ]
+  },
+  {
+    "id": "b_div_07",
+    "category": "div-zero",
+    "expect_exit": 1,
+    "note": "未捕获 Float 除零",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "div-zero"
+    ]
+  },
+  {
+    "id": "b_div_08",
+    "category": "div-zero",
+    "expect_exit": 0,
+    "note": "表达式除零被捕获",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "div-zero"
+    ]
+  },
+  {
+    "id": "b_enum_01",
+    "category": "enum",
+    "expect_exit": 0,
+    "note": "不同变体相等为 false",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "enum"
+    ]
+  },
+  {
+    "id": "b_enum_02",
+    "category": "enum",
+    "expect_exit": 2,
+    "note": "枚举与 Int 比较",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "enum"
+    ]
+  },
+  {
+    "id": "b_enum_03",
+    "category": "enum",
+    "expect_exit": 0,
+    "note": "未知变体在表达式上下文可捕获",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "enum"
+    ]
+  },
+  {
+    "id": "b_enum_04",
+    "category": "enum",
+    "expect_exit": 2,
+    "note": "枚举值不可写",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "enum"
+    ]
+  },
+  {
+    "id": "b_enum_05",
+    "category": "enum",
+    "expect_exit": 2,
+    "note": "枚举标注收到 Int",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "enum"
+    ]
+  },
+  {
+    "id": "b_enum_06",
+    "category": "enum",
+    "expect_exit": 0,
+    "note": "enum match default 分支",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "enum"
+    ]
+  },
+  {
+    "id": "b_enum_07",
+    "category": "enum",
+    "expect_exit": 2,
+    "note": "枚举与 Text 比较",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "enum"
+    ]
+  },
+  {
+    "id": "b_enum_08",
+    "category": "enum",
+    "expect_exit": 0,
+    "note": "同名变体跨枚举不相等（按枚举名+变体比较）",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "enum"
+    ]
+  },
+  {
+    "id": "b_enum_09",
+    "category": "enum",
+    "expect_exit": 1,
+    "note": "未捕获未知变体 → 运行时错误 exit 1",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "enum"
+    ]
+  },
+  {
+    "id": "b_iter_01",
+    "category": "iterable",
+    "expect_exit": 2,
+    "note": "Int 不可迭代",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "iterable"
+    ]
+  },
+  {
+    "id": "b_iter_02",
+    "category": "iterable",
+    "expect_exit": 2,
+    "note": "Bool 不可迭代",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "iterable"
+    ]
+  },
+  {
+    "id": "b_iter_03",
+    "category": "iterable",
+    "expect_exit": 2,
+    "note": "Null 不可迭代",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "iterable"
+    ]
+  },
+  {
+    "id": "b_iter_04",
+    "category": "iterable",
+    "expect_exit": 2,
+    "note": "Float 不可迭代",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "iterable"
+    ]
+  },
+  {
+    "id": "b_iter_05",
+    "category": "iterable",
+    "expect_exit": 0,
+    "note": "Map 迭代键",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "iterable"
+    ]
+  },
+  {
+    "id": "b_iter_06",
+    "category": "iterable",
+    "expect_exit": 0,
+    "note": "Text 按标量迭代",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "iterable"
+    ]
+  },
+  {
+    "id": "b_coll_01",
+    "category": "container",
+    "expect_exit": 0,
+    "note": "List 越界取默认 null",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_coll_02",
+    "category": "container",
+    "expect_exit": 1,
+    "note": "List 下标越界写",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_coll_03",
+    "category": "container",
+    "expect_exit": 0,
+    "note": "List pop 末尾",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_coll_04",
+    "category": "container",
+    "expect_exit": 0,
+    "note": "List 正常下标",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_coll_05",
+    "category": "container",
+    "expect_exit": 0,
+    "note": "Map 缺省值",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_coll_06",
+    "category": "container",
+    "expect_exit": 0,
+    "note": "len List/Text",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_coll_07",
+    "category": "container",
+    "expect_exit": 2,
+    "note": "unique 非 List",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_coll_08",
+    "category": "container",
+    "expect_exit": 2,
+    "note": "keys 非 Map",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_coll_09",
+    "category": "container",
+    "expect_exit": 0,
+    "note": "负下标取默认 null",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_coll_10",
+    "category": "container",
+    "expect_exit": 2,
+    "note": "push 第一参非 List",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_coll_11",
+    "category": "container",
+    "expect_exit": 0,
+    "note": "len(null) 两端一致宽松",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_coll_12",
+    "category": "container",
+    "expect_exit": 0,
+    "note": "Map 非 Text 键两端一致返回 null",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_coll_13",
+    "category": "container",
+    "expect_exit": 1,
+    "note": "List 误用 Map.keys",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_coll_14",
+    "category": "container",
+    "expect_exit": 1,
+    "note": "Map 误用 List.first",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_coll_15",
+    "category": "container",
+    "expect_exit": 0,
+    "note": "List.join 正常",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "container"
+    ]
+  },
+  {
+    "id": "b_rec_01",
+    "category": "recursion",
+    "expect_exit": 0,
+    "note": "超 512 深度被捕获",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "recursion"
+    ]
+  },
+  {
+    "id": "b_rec_02",
+    "category": "recursion",
+    "expect_exit": 0,
+    "note": "限内递归",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "recursion"
+    ]
+  },
+  {
+    "id": "b_rec_03",
+    "category": "recursion",
+    "expect_exit": 0,
+    "note": "无界递归到上限",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "recursion"
+    ]
+  },
+  {
+    "id": "b_rec_04",
+    "category": "recursion",
+    "expect_exit": 0,
+    "note": "阶乘递归",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "recursion"
+    ]
+  },
+  {
+    "id": "b_rec_05",
+    "category": "recursion",
+    "expect_exit": 0,
+    "note": "互递归",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "recursion"
+    ]
+  },
+  {
+    "id": "b_rec_06",
+    "category": "recursion",
+    "expect_exit": 0,
+    "note": "嵌套函数调用",
+    "vm_compatible": false,
+    "tags": [
+      "boundary",
+      "recursion"
+    ]
+  },
+  {
+    "id": "b_int_01",
+    "category": "int-boundary",
+    "expect_exit": 0,
+    "note": "MAX+1 回绕",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "int-boundary"
+    ]
+  },
+  {
+    "id": "b_int_02",
+    "category": "int-boundary",
+    "expect_exit": 0,
+    "note": "MIN 一元取负",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "int-boundary"
+    ]
+  },
+  {
+    "id": "b_int_03",
+    "category": "int-boundary",
+    "expect_exit": 0,
+    "note": "MIN / -1 与 MIN % -1",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "int-boundary"
+    ]
+  },
+  {
+    "id": "b_int_04",
+    "category": "int-boundary",
+    "expect_exit": 0,
+    "note": "MIN 乘 1 与减 1",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "int-boundary"
+    ]
+  },
+  {
+    "id": "b_int_05",
+    "category": "int-boundary",
+    "expect_exit": 0,
+    "note": "回绕后参与运算",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "int-boundary"
+    ]
+  },
+  {
+    "id": "b_int_06",
+    "category": "int-boundary",
+    "expect_exit": 0,
+    "note": "取余符号跟随被除数",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "int-boundary"
+    ]
+  },
+  {
+    "id": "b_int_07",
+    "category": "int-boundary",
+    "expect_exit": 0,
+    "note": "负数除向零截断",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "int-boundary"
+    ]
+  },
+  {
+    "id": "b_int_08",
+    "category": "int-boundary",
+    "expect_exit": 0,
+    "note": "MAX-1",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "int-boundary"
+    ]
+  },
+  {
+    "id": "b_int_09",
+    "category": "int-boundary",
+    "expect_exit": 0,
+    "note": "MIN 相邻值",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "int-boundary"
+    ]
+  },
+  {
+    "id": "b_int_10",
+    "category": "int-boundary",
+    "expect_exit": 0,
+    "note": "MIN 经表达式构造",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "int-boundary"
+    ]
+  },
+  {
+    "id": "b_int_11",
+    "category": "int-boundary",
+    "expect_exit": 0,
+    "note": "大乘积回绕",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "int-boundary"
+    ]
+  },
+  {
+    "id": "b_int_12",
+    "category": "int-boundary",
+    "expect_exit": 0,
+    "note": "整除与取余对照",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "int-boundary"
+    ]
+  },
+  {
+    "id": "b_cyc_01",
+    "category": "cyclic",
+    "expect_exit": 0,
+    "note": "自环 List 显示与自相等",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "cyclic"
+    ]
+  },
+  {
+    "id": "b_cyc_02",
+    "category": "cyclic",
+    "expect_exit": 0,
+    "note": "两个同构环相等性",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "cyclic"
+    ]
+  },
+  {
+    "id": "b_cyc_03",
+    "category": "cyclic",
+    "expect_exit": 0,
+    "note": "自环 Map 显示",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "cyclic"
+    ]
+  },
+  {
+    "id": "b_cyc_04",
+    "category": "cyclic",
+    "expect_exit": 0,
+    "note": "自环 Object 显示与自相等",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "cyclic"
+    ]
+  },
+  {
+    "id": "b_cyc_05",
+    "category": "cyclic",
+    "expect_exit": 0,
+    "note": "List/Map 交叉环",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "cyclic"
+    ]
+  },
+  {
+    "id": "b_cyc_06",
+    "category": "cyclic",
+    "expect_exit": 0,
+    "note": "不同构环不相等",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "cyclic"
+    ]
+  },
+  {
+    "id": "b_cyc_07",
+    "category": "cyclic",
+    "expect_exit": 0,
+    "note": "工厂函数内建环",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "cyclic"
+    ]
+  },
+  {
+    "id": "b_cyc_08",
+    "category": "cyclic",
+    "expect_exit": 0,
+    "note": "双节点环",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "cyclic"
+    ]
+  },
+  {
+    "id": "b_json_01",
+    "category": "json-cycle",
+    "expect_exit": 0,
+    "note": "环 List 序列化抛错被捕获",
+    "vm_compatible": false,
+    "tags": [
+      "boundary",
+      "json-cycle"
+    ]
+  },
+  {
+    "id": "b_json_02",
+    "category": "json-cycle",
+    "expect_exit": 0,
+    "note": "环 Map 序列化抛错",
+    "vm_compatible": false,
+    "tags": [
+      "boundary",
+      "json-cycle"
+    ]
+  },
+  {
+    "id": "b_json_03",
+    "category": "json",
+    "expect_exit": 0,
+    "note": "非法 JSON 文本",
+    "vm_compatible": false,
+    "tags": [
+      "boundary",
+      "json"
+    ]
+  },
+  {
+    "id": "b_json_04",
+    "category": "json",
+    "expect_exit": 0,
+    "note": "pretty 序列化",
+    "vm_compatible": false,
+    "tags": [
+      "boundary",
+      "json"
+    ]
+  },
+  {
+    "id": "b_bind_01",
+    "category": "binding",
+    "expect_exit": 0,
+    "note": "未定义变量两端均按空/Null 处理",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "binding"
+    ]
+  },
+  {
+    "id": "b_bind_02",
+    "category": "binding",
+    "expect_exit": 1,
+    "note": "set 未定义变量",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "binding"
+    ]
+  },
+  {
+    "id": "b_bind_03",
+    "category": "binding",
+    "expect_exit": 1,
+    "note": "set 不可变常量",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "binding"
+    ]
+  },
+  {
+    "id": "b_bind_04",
+    "category": "binding",
+    "expect_exit": 1,
+    "note": "status 只读",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "binding"
+    ]
+  },
+  {
+    "id": "b_bind_05",
+    "category": "binding",
+    "expect_exit": 1,
+    "note": "未初始化字段读取",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "binding"
+    ]
+  },
+  {
+    "id": "b_bind_06",
+    "category": "binding",
+    "expect_exit": 0,
+    "note": "块遮蔽",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "binding"
+    ]
+  },
+  {
+    "id": "b_bind_07",
+    "category": "binding",
+    "expect_exit": 1,
+    "note": "同块重复声明：两端运行时错误 cli 1",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "binding"
+    ]
+  },
+  {
+    "id": "b_bind_08",
+    "category": "binding",
+    "expect_exit": 0,
+    "note": "参数绑定",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "binding"
+    ]
+  },
+  {
+    "id": "b_bind_09",
+    "category": "binding",
+    "expect_exit": 0,
+    "note": "set 可变绑定",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "binding"
+    ]
+  },
+  {
+    "id": "b_bind_10",
+    "category": "binding",
+    "expect_exit": 0,
+    "note": "const 读取",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "binding"
+    ]
+  },
+  {
+    "id": "b_bind_11",
+    "category": "binding",
+    "expect_exit": 0,
+    "note": "裸标识符按字面词，run/vm 输出一致",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "binding"
+    ]
+  },
+  {
+    "id": "b_std_01",
+    "category": "stdlib",
+    "expect_exit": 1,
+    "note": "range 跨度超 100 万报错",
+    "vm_compatible": false,
+    "tags": [
+      "boundary",
+      "stdlib"
+    ]
+  },
+  {
+    "id": "b_std_02",
+    "category": "stdlib",
+    "expect_exit": 0,
+    "note": "split 空段",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "stdlib"
+    ]
+  },
+  {
+    "id": "b_std_03",
+    "category": "stdlib",
+    "expect_exit": 0,
+    "note": "空分隔符拆单字符",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "stdlib"
+    ]
+  },
+  {
+    "id": "b_std_04",
+    "category": "stdlib",
+    "expect_exit": 2,
+    "note": "text.trim 收到非 Text → TypeError cli 2",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "stdlib"
+    ]
+  },
+  {
+    "id": "b_std_05",
+    "category": "stdlib",
+    "expect_exit": 2,
+    "note": "get 收到 null",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "stdlib"
+    ]
+  },
+  {
+    "id": "b_std_06",
+    "category": "stdlib",
+    "expect_exit": 0,
+    "note": "反向 range 为空",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "stdlib"
+    ]
+  },
+  {
+    "id": "b_std_07",
+    "category": "stdlib",
+    "expect_exit": 0,
+    "note": "Map 奇数尾参对应 null",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "stdlib"
+    ]
+  },
+  {
+    "id": "b_std_08",
+    "category": "stdlib",
+    "expect_exit": 2,
+    "note": "Text 误用 List.join",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "stdlib"
+    ]
+  },
+  {
+    "id": "b_std_09",
+    "category": "stdlib",
+    "expect_exit": 0,
+    "note": "单元素 List",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "stdlib"
+    ]
+  },
+  {
+    "id": "b_std_10",
+    "category": "stdlib",
+    "expect_exit": 0,
+    "note": "单键 Map",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "stdlib"
+    ]
+  },
+  {
+    "id": "b_std_11",
+    "category": "stdlib",
+    "expect_exit": 2,
+    "note": "text.upper 收到非 Text → TypeError cli 2",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "stdlib"
+    ]
+  },
+  {
+    "id": "b_std_12",
+    "category": "stdlib",
+    "expect_exit": 2,
+    "note": "values 非 Map",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "stdlib"
+    ]
+  },
+  {
+    "id": "b_run_01",
+    "category": "runtime",
+    "expect_exit": 1,
+    "note": "未捕获文本错误",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "runtime"
+    ]
+  },
+  {
+    "id": "b_run_02",
+    "category": "runtime",
+    "expect_exit": 0,
+    "note": "catch 错误对象字段",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "runtime"
+    ]
+  },
+  {
+    "id": "b_run_03",
+    "category": "runtime",
+    "expect_exit": 0,
+    "note": "match default 兜底",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "runtime"
+    ]
+  },
+  {
+    "id": "b_run_04",
+    "category": "runtime",
+    "expect_exit": 1,
+    "note": "无构造器字段未初始化",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "runtime"
+    ]
+  },
+  {
+    "id": "b_run_05",
+    "category": "runtime",
+    "expect_exit": 1,
+    "note": "null 方法调用",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "runtime"
+    ]
+  },
+  {
+    "id": "b_run_06",
+    "category": "runtime",
+    "expect_exit": 1,
+    "note": "List 未知方法",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "runtime"
+    ]
+  },
+  {
+    "id": "b_run_07",
+    "category": "runtime",
+    "expect_exit": 1,
+    "note": "Map 未知成员",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "runtime"
+    ]
+  },
+  {
+    "id": "b_run_08",
+    "category": "runtime",
+    "expect_exit": 1,
+    "note": "Text 未知方法",
+    "vm_compatible": true,
+    "tags": [
+      "boundary",
+      "runtime"
+    ]
+  }
+]

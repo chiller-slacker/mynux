@@ -1,0 +1,10 @@
+function main {
+    let a "hello"
+    let b "hello"
+    let c "world"
+    echo "eq:" (a == b) "ne:" (a == c)
+    echo "cat:" (a + "-" + c)
+    echo "len:" (a.len) "upper:" (b.upper) "trim:" ("  x  ".trim)
+    echo "contains:" (a.contains "ll") "cmp:" ("a" < "b")
+    echo "split:" (a.split "l")
+}

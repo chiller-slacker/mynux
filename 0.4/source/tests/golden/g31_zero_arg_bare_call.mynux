@@ -1,0 +1,8 @@
+function greet {
+    echo "hello"
+}
+
+function main {
+    greet
+    echo "code:$?"
+}

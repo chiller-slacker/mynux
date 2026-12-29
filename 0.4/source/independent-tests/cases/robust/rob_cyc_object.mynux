@@ -1,0 +1,10 @@
+class Box {
+    field ref Any
+    constructor r:Any { set self.ref r }
+}
+function main {
+    let b Box null
+    set b.ref b
+    echo "self:" (b == b)
+    echo $b
+}

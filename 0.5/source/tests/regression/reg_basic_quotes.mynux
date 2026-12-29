@@ -1,0 +1,4 @@
+printf '%s\n' "a b" 'c d' plain
+printf '%s\n' "hash#inside"
+# comment line
+printf '%s\n' "after-comment"

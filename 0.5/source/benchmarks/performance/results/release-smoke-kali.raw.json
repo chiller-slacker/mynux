@@ -1,0 +1,11 @@
+{
+  "host": "Linux kali 6.12.38+kali-amd64 #1 SMP PREEMPT_DYNAMIC Kali 6.12.38-1kali1 (2025-08-12) x86_64 GNU/Linux",
+  "python": "Python 3.14.8",
+  "input_limit": 10000,
+  "steady": [
+    {"backend":"native","algorithm":"prime-pi(10000)","batch":1,"samples":5,"result":1229,"checksum":8603,"expected_total":8603,"ok":true,"per_run_ms":[0.170519,0.170342,0.168811,0.220221,0.168744]},
+    {"backend":"vm","algorithm":"prime-pi(10000)","batch":1,"samples":5,"result":1229,"checksum":8603,"expected_total":8603,"ok":true,"per_run_ms":[12.612324,13.062684,13.010212,12.616501,12.160108]},
+    {"backend":"treewalk","algorithm":"prime-pi(10000)","batch":1,"samples":5,"result":1229,"checksum":8603,"expected_total":8603,"ok":true,"per_run_ms":[32.297217,31.963496,30.885709,36.192618,31.104124]},
+    {"backend": "python", "result": 1229, "batch": 1, "warmup": 2, "samples": 5, "checksum": 8603, "expected_total": 8603, "ok": true, "per_run_ms": [1.926067, 1.945065, 1.885923, 1.917345, 1.919358]}
+  ]
+}

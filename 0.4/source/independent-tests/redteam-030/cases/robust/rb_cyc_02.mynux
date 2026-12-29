@@ -1,0 +1,5 @@
+function main {
+    let m collections.map "self" 1
+    collections.set $m "self" $m
+    echo $m
+}

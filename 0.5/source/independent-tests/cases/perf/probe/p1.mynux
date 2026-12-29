@@ -1,0 +1,6 @@
+function add a:Int b:Int returns:Int {
+    return a + b
+}
+function main {
+    echo "sum:" (add 3 4)
+}

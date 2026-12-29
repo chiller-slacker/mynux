@@ -1,112 +1,112 @@
-Mynux 0.5：把 Linux 命令直接写进代码里的小语言
+Mynux：把 Linux 命令直接写进代码里的小语言
 ================================================
 
-Mynux 是什么
-------------
-平时写脚本，用 bash 命令顺手，可逻辑一多就难写；换 Python、Java 吧，逻辑好写了，
-想跑一句 ls | grep 又得另起进程拼字符串。
+先把仓库格局说清楚
+------------------
+这个仓库是 Mynux 唯一的官方仓库，一次放了三个版本，能一路看出 0.3 → 0.4 → 0.5 怎么长大的：
 
-Mynux 两头都不将就：Linux 命令照原样写在程序里，管道、重定向、通配符都能用；
-外面再用 let、if、while、function、class 这些正常语言的东西组织。
-它自己解析、自己跑源码，不是把代码翻译成 bash。
+  0.3/source/    0.3.0 的完整源码（12 个 crate）
+  0.3/release/   0.3.0 的发布包：Mynux-0.3-Windows.zip、Mynux-0.3-Linux.tar.gz、SHA256SUMS.txt
 
+  0.4/source/    0.4.0 的完整源码（13 个 crate）
+  0.4/release/   0.4.0 的发布包：Mynux-0.4.0-Windows.zip、Mynux-0.4.0-Linux.tar.gz、SHA256SUMS.txt
 
-这个 0.5 版本比 0.4 多了什么
-----------------------------
-  泛型：可以写 function f<T>(x:T) returns:T 这种带类型参数的函数，按擦除方式实现，
-        run、vm、native 三种后端都支持。
-  async / await：能写异步函数、等结果、取消任务。目前只有 run 后端能跑 async。
-  关联值枚举：enum 可以带值，比如 enum Result { Ok(v) Err(msg) }，再用 match 拆开。
-        这个也只在 run 后端支持。
-  继承更好用了：extends / super 可以跨文件继承，import app.mod 之后能 extends
-        mod.Base。
-  借用检查（可选）：mynux check 加 --strict-borrow，会静态提示常量重赋值、
-        借用逃逸、闭包捕获重赋值；不加就是老样子，默认关着。
-  标准库又添了四个：std.regex（正则）、std.csv（CSV）、std.net（网络）、
-        std.crawl（爬虫）。原来 8 个（fs text collections json process math time random）
-        都还在。新加的这几个在 run 和 vm 能用，native 碰到会自动退回 run。
-  爬虫命令行：mynux crawl fetch <网址> 抓单页；mynux crawl <网址> --max-pages N
-        多页抓取。只能用只读的 GET，不跑 JS，也不支持 brotli 和 GBK。
-  包管理：mynux pkg add / install / verify / list / remove / prune，配合项目里的
-        vendor/ 目录和锁文件用；只支持本地目录、file:// 和 http:// 的源，
-        暂时不能从 https:// 的远端仓库下载。
-  AOT 编译：mynux aot 程序.mynux -o 程序.exe，把能证明安全的那小部分纯计算编成
-        一个不用解释器的独立程序（Windows 是 PE32+，Linux 是静态 ELF64）。
-        只支持整数、布尔和很有限的文本；现在代码窗口只留了 4KB，函数一大就会
-        编译失败退出（退出码 101），所以大程序先别用 AOT。
-  内置工具：mynux lsp（给编辑器用的语言服务）、mynux debug（DAP 风格的调试会话）、
-        mynux prof（跑一遍并出性能报告，可加 --json）。都是子集实现，别当成品 IDE 用。
-  步数上限：run、vm、native 都能加 --max-steps N；vm 默认一千万步。
-  工程变大：Rust workspace 从 13 个 crate 涨到 16 个（多了 mynux-crawl 爬虫引擎、
-        mynux-package 包管理、mynux-tools 等）；固定集成测试从 101 项涨到 150 项，全过。
+  0.5/source/    0.5.0 的完整源码（16 个 crate）
+  0.5/release/   0.5.0 的发布包：Mynux-0.5.0-Windows.zip、Mynux-0.5.0-Linux.tar.gz、SHA256SUMS.txt
+
+三个版本在 GitHub Releases 里也各有一份（v0.3.0、v0.4.0、v0.5.0），
+0.x/release 里的文件和 Release 附件是同一份，校验值看各自的 SHA256SUMS.txt。
+
+仓库根上还有：
+  README.md                               项目说明
+  使用说明.txt                            你正在看的这份
+  LICENSE                                 GPL-3.0 全文（软件/源码/发布包用）
+  LICENSE-DOCS                            文档许可说明：CC BY 4.0（附法律全文）
+  docs/Mynux语言用户与AI使用指南.md       全仓库唯一的一份文档（0.5.0 配套版）
+  docs/Mynux语言用户与AI使用指南.docx     同一份指南的 Word 版
+
+注意：指南全仓库只留了这一份，是 0.5 配套的，0.3 和 0.4 不再各放一份；
+每版包里也没重复塞指南。0.3、0.4 少了什么、多了什么，看下面“三个版本怎么变过来的”。
 
 
-仓库里有什么
-------------
-这次 0.5 的源码是完整放上来的，和 0.4 一样全量代码：
-  crates/           源码，Rust 写的，16 个 crate
-  app/              一个小示范工程
-  examples/         示例程序
-  tests/            固定测试用例（golden、vm、native、regression、crawl、package 等）
-  benchmarks/       跑分用的输入、脚本和结果
-  installer/        安装脚本（Windows 的 Inno Setup 脚本、Linux 的 sh、glibc 审计脚本）
-  brand/            图标、横幅、吉祥物这些图
-  independent-tests/ 独立生成的测试用例和生成/运行脚本
-  docs/             唯一的一份文档：《Mynux 语言用户与 AI 使用指南》（0.5.0 配套）
-  mynux.toml、.cargo/config.toml、mynux.cmd、mynux.ps1
-  build-windows.ps1 / build-linux.sh   构建脚本
-  package-release.py                   发布打包脚本
-  README.md / 使用说明.txt / LICENSE / LICENSE-DOCS / SHA256SUMS.txt
+三个版本怎么变过来的
+--------------------
+0.3.0：最早的完整版。能写变量、函数、闭包、类/继承/接口/枚举、控制流、异常、模块；
+       能直接写 ls、grep、cat、管道、重定向、通配符、后台任务这些 Linux 命令；
+       有 run（树遍历解释器）和 vm（字节码虚拟机）两个后端；带循环引用 GC；
+       报错有行列、箭头和调用栈。Rust 工程 12 个 crate。
 
-仓库里没有别的设计文档、教程、测试报告或进度记录，也没有第三方二进制
-（bin/posix 的 BusyBox 只在发布包里）。发布包在仓库页面右边的 Releases 里。
+0.4.0：多了 native 后端——能证明安全的纯计算会先过 Cranelift JIT 编成机器码跑，
+       不支持的写法自动退回 run，加 --explain 能看到命中了还是回退了。
+       vm 能加 --max-steps N 限步数。标准库从 5 个加到 8 个（多了 math、time、random）。
+       多了安装脚本（Windows Inno Setup、Linux 安装/卸载、glibc 审计）和打包脚本。
+       Rust 工程 13 个 crate（多了 mynux-native）；固定集成测试从 81 项涨到 101 项。
+
+0.5.0：加了擦除式泛型 function f<T>(x:T) returns:T；
+       加了 async / await 和任务取消（目前只有 run 后端支持）；
+       枚举可以带值（关联值枚举 + match 拆开，只有 run 支持）；
+       extends / super 能跨文件继承了；mynux check 加 --strict-borrow 可以查借用问题；
+       标准库又添 std.regex（正则）、std.csv、std.net、std.crawl（爬虫）；
+       多了爬虫命令 mynux crawl fetch <网址> / mynux crawl <网址> --max-pages N；
+       多了包管理 mynux pkg add / install / verify / list / remove / prune；
+       多了 AOT：mynux aot 程序.mynux -o 程序.exe，把纯计算小片段编成不用解释器的
+         独立程序（只支持整数、布尔和很有限的文本，代码窗口只有 4KB，大程序别用）；
+       多了 mynux lsp（编辑器语言服务）、mynux debug（DAP 风格调试）、mynux prof（性能报告）；
+       run / vm / native 都能加 --max-steps N；
+       Rust 工程 16 个 crate；固定集成测试 150 项全过。
 
 
-发布包里有什么
+每个目录里到底有什么
+--------------------
+0.x/source/ 是这一版的完整源码：crates/、app/、examples/、tests/、benchmarks/、
+independent-tests/（用例和生成/运行脚本）、installer/（0.4、0.5）、构建脚本
+build-windows.ps1 / build-linux.sh、打包脚本、Cargo 配置这些都在。
+只去过这几样东西：
+  - 文档（各版原来的 README、使用说明、docs 里的一堆设计/教程/交接文档）
+  - 独立测试跑出来的历史结果和报告（results/、reports/，几万个结果 json，属于数据不是代码）
+  - 各版原来的旧 LICENSE（现在统一看仓库根的 LICENSE）
+  - 源码包里夹带的构建残留和 bin/ 里的第三方二进制
+
+0.x/release/ 是这一版的免安装发布包，打包时把包里夹带的文档全去掉了：
+docs 里的 docx、跑分报告 md、包内 README.txt、测试和安装目录的说明 md。
+包里只留能跑的东西：mynux / mynuxc（Windows 是 .exe）、mynux.cmd / mynux.ps1、
+bin/posix 命令集（Windows 包）、examples/、tests/、benchmarks/、app/、installer/（Linux 包）。
+bin/posix 下 BusyBox 的 LICENSE-BusyBox.txt、SOURCE-BusyBox.txt 是第三方许可声明，保留原样。
+
+另外，项目原本还打过图形安装包：
+  Mynux-Setup-0.4.0.exe（0.4 的 Windows 安装器）
+  Mynux-Setup-0.5.0.exe（0.5 的 Windows 安装器）
+  Mynux-Setup-0.5.0.run（0.5 的 Linux 一键安装）
+  mynux_0.5.0_amd64.deb（0.5 的 Debian 包）
+这几个安装程序里面塞了 4 个 docx 文档，不重新编译剥不掉，所以没放进仓库也没放 Release。
+直接用上面的 zip / tar.gz 就行；0.5 和 0.4 的 Linux tar.gz 里自带了 install.sh / uninstall.sh，
+想装到本机就在解压后的目录里跑：
+  ./installer/linux/install.sh --release ../Mynux-0.5.0-Linux.tar.gz
+
+
+怎么下、怎么跑
 --------------
-发布包里夹带的文档都去掉了，包括 docs 里那四个 docx、跑分报告 md、包内 README.txt、
-测试和安装目录的说明 md。包里只留能跑的东西：
-  mynux / mynuxc（Windows 是 mynux.exe、mynuxc.exe）及 mynux.cmd、mynux.ps1
-  bin/posix        随包的 BusyBox 命令集（Windows 包）
-  examples/、tests/、benchmarks/、app/  示例、测试用例、基准数据、示范工程
-  installer/       安装脚本（Linux 包内有）
-  bin/posix 下 BusyBox 的许可说明（LICENSE-BusyBox.txt、SOURCE-BusyBox.txt）是第三方
-  组件声明，保留原样。
-唯一的使用指南在仓库的 docs/ 里，不随发布包重复放。
+Windows（0.3、0.4、0.5 都一样）：
+  下对应版本的 Mynux-*-Windows.zip（在 0.x/release 里，或者 Releases 里）。
+  整个目录一起解压，别只拿一个 exe，bin\posix 要跟着。然后：
+    .\mynux.cmd --version
+    .\mynux.cmd run examples\hello.mynux
+    .\mynux.cmd test
 
-发布包校验值（和 Releases 里的 SHA256SUMS.txt、仓库根目录那份一致）：
-  a4ff6b019a8e66f8097281eedbc4982199a54240e81d857e3d762120cbb2ce94  Mynux-0.5.0-Windows.zip
-  8c024ee07357adb4f57852e11f702d4b7b3ec7060d675ac00440cdde2a771f95  Mynux-0.5.0-Linux.tar.gz
+Linux（x86_64）：
+  下对应的 Mynux-*-Linux.tar.gz，解压：
+    cd Mynux-0.5.0-Linux
+    ./mynux --version
+    ./mynux run examples/hello.mynux
 
-
-怎么用起来
-----------
-打开仓库页面右边的 Releases，下对应系统的包：
-  Windows          Mynux-0.5.0-Windows.zip
-  Linux（x86_64）  Mynux-0.5.0-Linux.tar.gz
-解压时整个目录一起解，别只拿一个 exe，随包的 bin\posix 命令目录要跟着。
-
-Windows：
-  .\mynux.cmd --version
-  .\mynux.cmd run examples\hello.mynux
-  .\mynux.cmd vm examples\vm_fib.mynux
-  .\mynux.cmd native examples\vm_fib.mynux
-  .\mynux.cmd test
-
-Linux：
-  cd Mynux-0.5.0-Linux
-  ./mynux --version
-  ./mynux run examples/hello.mynux
-  想装到本机的话（解压出来的目录里带着安装脚本）：
-    ./installer/linux/install.sh --release ../Mynux-0.5.0-Linux.tar.gz
-
-想从源码编也行，需要装 Rust（2021 edition）：
+想从源码编，需要装 Rust（2021 edition）：
+  cd 0.5/source          （0.4/source、0.3/source 同理）
   cargo build --release --workspace
   cargo test --workspace
-  或者用脚本：Windows .\build-windows.ps1，Linux sh ./build-linux.sh。
-  注意源码仓库不带 bin\posix 那些外部命令二进制；要跑带 ls、grep 这类命令的例子或
-  集成测试，还是用 Releases 的包省事。
-跑 .mynux 程序完全不需要 Python，Python 只在打包/对抗测试脚本里用到。
+  Windows 用 .\build-windows.ps1，Linux 用 sh ./build-linux.sh。
+  源码目录里没有 bin\posix 这些外部命令的二进制（仓库不放第三方二进制），
+  要跑带 ls、grep 这类命令的例子或者集成测试，还是用发布包省事。
+  跑 .mynux 程序完全不需要 Python。
 
 
 写第一个程序
@@ -130,24 +130,16 @@ Linux：
 管道重定向随便用：
   ls -la | grep ".rs" | wc -l
 
-后端怎么选，平时用 run 就行：
-  mynux run     完整的树遍历解释器，什么都能跑；新加的 async、关联值枚举、
-                跨文件继承都在这里
-  mynux vm      字节码 VM，只管纯语言那一块；调外部命令、import 模块的程序归 run 管；
-                --max-steps 限步数（默认一千万）
-  mynux native  纯计算的 JIT，只吃能证明安全的那部分；碰不支持的写法自动退回 run，
-                --explain 会告诉你命中了还是回退了
-  mynux aot     把纯计算小程序直接编成独立 exe，不靠解释器；只此一小块
-
 
 关于 docs 里那份使用指南
 ------------------------
-仓库里只放了一份文档：《Mynux 语言用户与 AI 使用指南》（md 和 docx 各一份），
-配套的就是这个 0.5.0，原样没改。它从安装、第一个程序讲起，一路到控制流、函数、
-模块、命令层、错误处理、调试、面向对象、标准库、测试和工程化、三种后端，第 17 章
-专门讲 0.5 新加的东西和各后端的边界，最后还有给 AI 写代码用的规范和附录速查表，
-可以当教程从头学。
-仓库里没有别的设计文档、教程或进度记录。
+全仓库只放一份文档：《Mynux 语言用户与 AI 使用指南》（md 和 docx 各一份），
+配套的是 0.5.0，原样没改。它从安装、第一个程序讲起，一路到控制流、函数、模块、
+命令层、错误处理、调试、面向对象、标准库、测试和工程化、三种后端；第 17 章专门讲
+0.5 新加的东西和各后端的边界，最后还有给 AI 写代码用的规范和附录速查表。
+前 16 章的示例在 0.4.0 上也兼容；0.3 没有 native 后端、tests/native、std 里的
+math/time/random 这些 0.4 才有的东西，实际以 0.3 的源码和包为准。
+仓库里没有别的设计文档、教程、测试报告或进度记录。
 
 
 出问题先看这几条
@@ -160,25 +152,25 @@ echo $x 输出是空的
   看看 x 前面有没有 let 过、名字拼错没有。顺带一提，echo x 只会打出字母 x。
 
 mynux check 过了，跑起来还报错
-  check 只查词法、语法和名字（加 --strict-borrow 才多查几项借用规则），不是完整类型
-  检查，运行时才出的错它看不出来。
+  check 只查词法、语法和名字（0.5 加 --strict-borrow 才多查几项借用规则），不是完整
+  类型检查，运行时才出的错它看不出来。
 
 命令找不到
   外部命令要在 PATH 里，或者写全路径。强制走外部命令写 command ls；
   要整段 shell 语法就写 shell "..."。
 
-native 跑出来和 run 对不上
+native 跑出来和 run 对不上（0.4 起有 native）
   先把源码和两边的输出、退出码都记下来，再加 --explain 看是不是回退了。
   拿不准就直接用 run，语义以 run 为准。
 
 提示 vm 步数超限
   可能是死循环，也可能是程序本来就大。调大 --max-steps，或者换 run 跑。
 
-AOT 编译中途退出、没生成文件
+AOT 编译中途退出、没生成文件（0.5）
   现在只支持整数、布尔和很有限的文本，函数一大（超过 4KB 代码窗口）就会编译失败
   退出（退出码 101），不生成文件；换个简单程序试，或者先用 run / native。
 
-pkg 提示连不上 https 仓库
+pkg 提示连不上 https 仓库（0.5）
   暂时只支持本地目录、file:// 和 http:// 的源。
 
 性能
@@ -188,17 +180,17 @@ pkg 提示连不上 https 仓库
 
 许可
 ----
-从这次仓库更新起，统一改成标准开放许可，所有版本（0.3、0.4、0.5 及以后）一致：
+三个版本的软件和文档都用标准开放许可，统一说明一下：
 
-  软件、源码和发布包：GNU General Public License v3.0，也就是 GPL-3.0。
-  （mynux.exe、mynux 本体、标准库、命令行工具、源码、各版本发布包都算）
-  完整条款在根目录的 LICENSE 文件里；仓库 main 上的 0.5.0 源码和 v0.5.0 Release
-  的发布包就是对应的源代码与二进制。
+  软件、源码和发布包（0.3、0.4、0.5 及以后都算）：GNU General Public License v3.0，
+  也就是 GPL-3.0。mynux.exe、mynux 本体、标准库、命令行工具、源码、安装脚本、
+  各版本发布包都包括在内。完整条款在根目录的 LICENSE 文件里；仓库里每版的源码和
+  发布包就是对应的源代码与二进制。
 
   文档和文字内容：CC BY 4.0（知识共享 署名 4.0 国际）。包括 docs 里那份
   《Mynux 语言用户与 AI 使用指南》的 md 和 docx、README.md、这份使用说明.txt。
   你可以自由分享、改编，包括商业用途，只要署名（作者 chiller-slacker，项目 Mynux）、
   附上许可链接并注明有没有改过。详见根目录的 LICENSE-DOCS。
 
-  此前版本 Release 说明里如果还有旧的许可写法，一律以仓库里的 LICENSE 和
-  LICENSE-DOCS 为准。
+  以前版本 Release 说明里如果还留着旧的许可写法（比如“只发布成品”之类），
+  一律以仓库里的 LICENSE 和 LICENSE-DOCS 为准；三个版本统一适用这两份许可。

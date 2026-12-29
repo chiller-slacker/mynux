@@ -1,0 +1,15 @@
+import std.collections
+function main {
+    let roots collections.list
+    let i 0
+    while i < 200 {
+        let a collections.list 0
+        let m collections.map "v" 1
+        collections.push $a $m
+        collections.set $m "v" $a
+        collections.push $roots $a
+        set i i + 1
+    }
+    echo "roots:" (roots.len)
+    echo "head:" (roots.get 0)
+}

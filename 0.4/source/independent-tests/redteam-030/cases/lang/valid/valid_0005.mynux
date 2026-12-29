@@ -1,0 +1,7 @@
+function main {
+    let x -20 - 32
+    let flag -20 != 32
+    let rem -20 % 32
+    echo "v:" $x "cmp:" $flag "mod:" $rem
+    echo "bool:" (true and false or true) "not:" (not false)
+}

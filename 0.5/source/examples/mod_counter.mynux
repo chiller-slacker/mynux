@@ -1,0 +1,8 @@
+module examples.mod_counter
+
+pub let counter 0
+
+pub function inc returns:Int {
+    set counter counter + 1
+    return counter
+}

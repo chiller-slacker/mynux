@@ -1,0 +1,19 @@
+class User {
+    field name Text
+    field age Int
+
+    constructor name:Text age:Int {
+        set self.name name
+        set self.age age
+    }
+
+    method greet returns:Text {
+        return "Hello, " + self.name
+    }
+}
+
+function main {
+    let user User "Mynux" 1
+    let message user.greet
+    echo $message
+}

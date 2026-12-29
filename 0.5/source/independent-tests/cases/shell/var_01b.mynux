@@ -1,0 +1,1 @@
+printf '<%s>\n' pre$NO_SUCH_VAR_2post

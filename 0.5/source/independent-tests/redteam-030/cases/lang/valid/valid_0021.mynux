@@ -1,0 +1,7 @@
+function main {
+    let x -15 * 21
+    let flag -15 != 21
+    let rem -15 % 21
+    echo "v:" $x "cmp:" $flag "mod:" $rem
+    echo "bool:" (true and false or true) "not:" (not false)
+}

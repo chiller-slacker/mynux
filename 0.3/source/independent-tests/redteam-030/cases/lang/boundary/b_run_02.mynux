@@ -1,0 +1,7 @@
+function main {
+    try {
+        throw "inner"
+    } catch e {
+        echo "msg:" $e.message "code:" $e.code
+    }
+}

@@ -1,0 +1,11 @@
+function add a:Int b:Int returns:Int {
+    return a + b
+}
+
+function main {
+    let count 3
+    let total add count 4
+    echo "total:" $total
+    let explicit add $count 4
+    echo "explicit:" $explicit
+}

@@ -1,0 +1,12 @@
+function build {
+    let acc collections.list 10 20 30
+    function get returns:List {
+        return acc
+    }
+    return get
+}
+function main {
+    let g build
+    let r g
+    echo "closure-root:" (r.len)
+}

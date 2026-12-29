@@ -1,0 +1,8 @@
+interface Runnable {
+    method run returns:Int
+}
+class Broken implements Runnable {
+}
+function main {
+    echo "unreachable"
+}

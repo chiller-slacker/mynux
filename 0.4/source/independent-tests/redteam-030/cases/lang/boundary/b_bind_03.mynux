@@ -1,0 +1,4 @@
+function main {
+    const fixed 1
+    set fixed 2
+}

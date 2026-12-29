@@ -1,0 +1,4 @@
+enum Color { Red }
+function main {
+    set Color.Red 1
+}

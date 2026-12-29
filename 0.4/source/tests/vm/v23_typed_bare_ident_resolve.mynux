@@ -1,0 +1,17 @@
+function add n:Int m:Int returns:Int {
+    return n + m
+}
+
+function echo_arg v {
+    return v
+}
+
+function main {
+    let a 10
+    let b 20
+    let sum (add a b)
+    echo $sum
+    let bare (echo_arg a)
+    echo $bare
+    echo x
+}

@@ -1,0 +1,2595 @@
+//! Recursive-descent parser for Mynux 0.3.
+//!
+//! The parser drives the lexer tokens in one pass.  Language keywords are
+//! recognised only at statement / declaration positions; all other command
+//! words stay command names and are resolved later by the runtime.
+
+use std::collections::HashSet;
+
+use mynux_ast::*;
+use mynux_lexer::{lex, LexError, Token, TokenKind};
+
+mod semantics;
+
+#[derive(Clone, Debug)]
+pub struct ParseError {
+    pub message: String,
+    pub span: Span,
+    /// Fatal errors (unsupported features, depth budget) must propagate even
+    /// inside a declaration-vs-command disambiguation attempt; they are not
+    /// rolled back to a raw Linux command line.
+    pub fatal: bool,
+}
+
+impl ParseError {
+    pub fn new(message: impl Into<String>, span: Span) -> Self {
+        Self {
+            message: message.into(),
+            span,
+            fatal: false,
+        }
+    }
+
+    pub fn fatal(message: impl Into<String>, span: Span) -> Self {
+        Self {
+            message: message.into(),
+            span,
+            fatal: true,
+        }
+    }
+}
+
+/// Unified recursion budget for the shared front-end.  Every nested context
+/// (parenthesized expression, code block, command substitution, unary chain)
+/// counts one layer; deeper input is reported as an ordinary parse diagnostic
+/// instead of risking a stack overflow on the default thread stack.
+pub const MAX_PARSE_DEPTH: usize = 512;
+
+const DEPTH_LIMIT_MESSAGE: &str = "嵌套过深（超过 512 层）";
+
+pub fn parse_program(src: &str) -> Result<Program, Vec<ParseError>> {
+    let tokens = match lex(src) {
+        Ok(t) => t,
+        Err(errs) => return Err(errs.into_iter().map(lex_to_parse).collect()),
+    };
+    let mut p = Parser::new(src, tokens);
+    match p.parse_program_items() {
+        Ok(mut program) => {
+            semantics::normalize_program(&mut program)?;
+            Ok(program)
+        }
+        Err(errors) => Err(errors),
+    }
+}
+
+pub fn parse_command_line_fragment(src: &str) -> Result<CommandLine, Vec<ParseError>> {
+    let tokens = match lex(src) {
+        Ok(t) => t,
+        Err(errs) => return Err(errs.into_iter().map(lex_to_parse).collect()),
+    };
+    let mut p = Parser::new(src, tokens);
+    p.skip_newlines();
+    if p.at_eof() {
+        return Err(vec![ParseError::new("命令替换内容为空", p.peek().span)]);
+    }
+    let line = match p.parse_command_chain() {
+        Ok(l) => l,
+        Err(e) => return Err(vec![e]),
+    };
+    p.skip_newlines();
+    if !p.at_eof() {
+        return Err(vec![ParseError::new("命令替换后有多余内容", p.peek().span)]);
+    }
+    Ok(line)
+}
+
+fn lex_to_parse(e: LexError) -> ParseError {
+    ParseError::new(e.message, e.span)
+}
+
+pub struct Parser<'a> {
+    src: &'a str,
+    tokens: Vec<Token>,
+    pos: usize,
+    errors: Vec<ParseError>,
+    loop_depth: usize,
+    depth: usize,
+    var_scopes: Vec<HashSet<String>>,
+    callable_names: HashSet<String>,
+}
+
+/// Rollback point for a declaration-vs-command disambiguation attempt.
+#[derive(Clone)]
+struct ParseSnapshot {
+    pos: usize,
+    scopes: Vec<HashSet<String>>,
+    loop_depth: usize,
+    depth: usize,
+    errors_len: usize,
+}
+
+/// RAII guard that releases one parse-depth layer when the enclosing
+/// recursive context returns (success or error).  It holds a raw pointer to
+/// the depth counter instead of a `&mut Parser` so the parser can keep using
+/// `self` throughout the guarded body without borrow-checker interference.
+struct DepthGuard {
+    depth: *mut usize,
+}
+
+impl Drop for DepthGuard {
+    fn drop(&mut self) {
+        // Safety: the guard is created from `&mut self.depth` and lives only
+        // for the duration of the enclosing parser method; the Parser is not
+        // moved while the guard exists.
+        unsafe {
+            *self.depth = (*self.depth).saturating_sub(1);
+        }
+    }
+}
+
+impl<'a> Parser<'a> {
+    pub fn new(src: &'a str, tokens: Vec<Token>) -> Self {
+        let mut callable_names = HashSet::new();
+        for pair in tokens.windows(2) {
+            if let TokenKind::Ident(k) = &pair[0].kind {
+                if (k == "function" || k == "class") && !pair[0].glued {
+                    if let TokenKind::Ident(name) = &pair[1].kind {
+                        callable_names.insert(name.clone());
+                    }
+                }
+            }
+        }
+        Self {
+            src,
+            tokens,
+            pos: 0,
+            errors: Vec::new(),
+            loop_depth: 0,
+            depth: 0,
+            var_scopes: vec![HashSet::new()],
+            callable_names,
+        }
+    }
+
+    fn push_scope(&mut self, bindings: &[String]) {
+        let mut set = HashSet::new();
+        for b in bindings {
+            set.insert(b.clone());
+        }
+        self.var_scopes.push(set);
+    }
+
+    fn pop_scope(&mut self) {
+        if self.var_scopes.len() > 1 {
+            self.var_scopes.pop();
+        }
+    }
+
+    fn snapshot(&self) -> ParseSnapshot {
+        ParseSnapshot {
+            pos: self.pos,
+            scopes: self.var_scopes.clone(),
+            loop_depth: self.loop_depth,
+            depth: self.depth,
+            errors_len: self.errors.len(),
+        }
+    }
+
+    fn restore(&mut self, snap: ParseSnapshot) {
+        self.pos = snap.pos;
+        self.var_scopes = snap.scopes;
+        self.loop_depth = snap.loop_depth;
+        self.depth = snap.depth;
+        self.errors.truncate(snap.errors_len);
+    }
+
+    /// Check the shared recursion budget before entering a nested context.
+    fn enter_depth(&mut self, span: Span) -> Result<(), ParseError> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(ParseError::fatal(DEPTH_LIMIT_MESSAGE, span));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    /// RAII wrapper around [`enter_depth`](Self::enter_depth); the layer is
+    /// released automatically when the guard goes out of scope.
+    fn depth_guard(&mut self, span: Span) -> Result<DepthGuard, ParseError> {
+        self.enter_depth(span)?;
+        Ok(DepthGuard {
+            depth: &mut self.depth,
+        })
+    }
+
+    /// Try to parse a declaration.  Only a complete, well-formed statement at
+    /// a statement boundary is kept as a declaration; anything else rolls
+    /// back and is interpreted as a raw Linux command line.  This keeps a
+    /// leading keyword from shadowing an identically named external command
+    /// or shell builtin.
+    fn try_declaration<F>(&mut self, decl: F) -> Result<Stmt, ParseError>
+    where
+        F: FnOnce(&mut Self) -> Result<Stmt, ParseError>,
+    {
+        let snap = self.snapshot();
+        let committed = match decl(self) {
+            Ok(stmt) if self.at_stmt_end() => Some(stmt),
+            Ok(_) => None,
+            // Fatal diagnostics (unsupported features, depth budget) must not
+            // be rolled back to a raw command line.
+            Err(e) if e.fatal => return Err(e),
+            Err(_) => None,
+        };
+        match committed {
+            Some(stmt) => Ok(stmt),
+            None => {
+                self.restore(snap);
+                let line = self.parse_command_chain()?;
+                Ok(Stmt::Command {
+                    span: line.span,
+                    line,
+                })
+            }
+        }
+    }
+
+    fn declare_var(&mut self, name: &str) {
+        if let Some(scope) = self.var_scopes.last_mut() {
+            scope.insert(name.to_string());
+        }
+    }
+
+    fn is_declared_var(&self, name: &str) -> bool {
+        self.var_scopes.iter().rev().any(|s| s.contains(name))
+    }
+
+    // ------------------------------------------------------------------
+    // token helpers
+    // ------------------------------------------------------------------
+
+    fn peek(&self) -> &Token {
+        &self.tokens[self.pos.min(self.tokens.len() - 1)]
+    }
+
+    fn peek_n(&self, n: usize) -> &Token {
+        let idx = (self.pos + n).min(self.tokens.len() - 1);
+        &self.tokens[idx]
+    }
+
+    fn peek_kind(&self) -> &TokenKind {
+        &self.peek().kind
+    }
+
+    fn advance(&mut self) -> Token {
+        let tok = self.peek().clone();
+        if self.pos + 1 < self.tokens.len() {
+            self.pos += 1;
+        }
+        tok
+    }
+
+    fn at_eof(&self) -> bool {
+        matches!(self.peek_kind(), TokenKind::Eof)
+    }
+
+    fn check(&self, kind: &TokenKind) -> bool {
+        std::mem::discriminant(self.peek_kind()) == std::mem::discriminant(kind)
+    }
+
+    fn is_ident(&self, name: &str) -> bool {
+        matches!(self.peek_kind(), TokenKind::Ident(s) if s == name)
+    }
+
+    #[allow(dead_code)]
+    fn is_ident_at(&self, n: usize, name: &str) -> bool {
+        matches!(&self.peek_n(n).kind, TokenKind::Ident(s) if s == name)
+    }
+
+    fn eat_ident(&mut self, name: &str) -> bool {
+        if self.is_ident(name) {
+            self.advance();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn skip_newlines(&mut self) {
+        while matches!(self.peek_kind(), TokenKind::Newline) {
+            self.advance();
+        }
+    }
+
+    fn expect_kind(&mut self, kind: &TokenKind, msg: &str) -> Result<Token, ParseError> {
+        if self.check(kind) {
+            Ok(self.advance())
+        } else {
+            Err(ParseError::new(msg.to_string(), self.peek().span))
+        }
+    }
+
+    fn expect_ident(&mut self, what: &str) -> Result<(String, Span), ParseError> {
+        let tok = self.peek().clone();
+        if let TokenKind::Ident(name) = tok.kind {
+            self.advance();
+            Ok((name, tok.span))
+        } else {
+            Err(ParseError::new(format!("需要{}", what), tok.span))
+        }
+    }
+
+    fn at_stmt_end(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            TokenKind::Newline | TokenKind::Eof | TokenKind::RBrace | TokenKind::RParen
+        )
+    }
+
+    fn expect_stmt_end(&mut self) -> Result<(), ParseError> {
+        match self.peek_kind() {
+            TokenKind::Newline => {
+                self.advance();
+                Ok(())
+            }
+            TokenKind::Eof | TokenKind::RBrace => Ok(()),
+            _ => Err(ParseError::new(
+                format!("语句末尾有多余内容 {}", self.token_desc(self.peek())),
+                self.peek().span,
+            )),
+        }
+    }
+
+    fn token_desc(&self, tok: &Token) -> String {
+        match &tok.kind {
+            TokenKind::Newline => "换行".into(),
+            TokenKind::Eof => "文件结尾".into(),
+            TokenKind::Ident(s) => format!("'{}'", s),
+            TokenKind::Number(s) => format!("'{}'", s),
+            TokenKind::StringSingle(_) | TokenKind::StringDouble(_) => "字符串".into(),
+            TokenKind::Var(n) => format!("'${}'", n),
+            TokenKind::Dollar => "'$'".into(),
+            TokenKind::DollarLParen => "'$('".into(),
+            TokenKind::LParen => "'('".into(),
+            TokenKind::RParen => "')'".into(),
+            TokenKind::LBrace => "'{'".into(),
+            TokenKind::RBrace => "'}'".into(),
+            TokenKind::Pipe => "'|'".into(),
+            TokenKind::OrOr => "'||'".into(),
+            TokenKind::AndAnd => "'&&'".into(),
+            TokenKind::Amp => "'&'".into(),
+            TokenKind::Semi => "';'".into(),
+            TokenKind::Gt => "'>'".into(),
+            TokenKind::GtGt => "'>>'".into(),
+            TokenKind::Lt => "'<'".into(),
+            TokenKind::RedirectErr => "'2>'".into(),
+            TokenKind::RedirectErrAppend => "'2>>'".into(),
+            TokenKind::RedirectErrToOut => "'2>&1'".into(),
+            TokenKind::Plus => "'+'".into(),
+            TokenKind::Minus => "'-'".into(),
+            TokenKind::Star => "'*'".into(),
+            TokenKind::Slash => "'/'".into(),
+            TokenKind::Percent => "'%'".into(),
+            TokenKind::EqEq => "'=='".into(),
+            TokenKind::NotEq => "'!='".into(),
+            TokenKind::GtEq => "'>='".into(),
+            TokenKind::LtEq => "'<='".into(),
+            TokenKind::Assign => "'='".into(),
+            TokenKind::Bang => "'!'".into(),
+            TokenKind::Dot => "'.'".into(),
+            TokenKind::Ellipsis => "'...'".into(),
+            TokenKind::Colon => "':'".into(),
+            TokenKind::Comma => "','".into(),
+            TokenKind::Question => "'?'".into(),
+            TokenKind::Tilde => "'~'".into(),
+            TokenKind::LBracket => "'['".into(),
+            TokenKind::RBracket => "']'".into(),
+            TokenKind::Escaped(c) => format!("'\\{}'", c),
+            TokenKind::Symbol(c) => format!("'{}'", c),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // program / statements
+    // ------------------------------------------------------------------
+
+    fn parse_program_items(&mut self) -> Result<Program, Vec<ParseError>> {
+        let mut items = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.at_eof() {
+                break;
+            }
+            match self.parse_statement() {
+                Ok(stmt) => {
+                    if let Err(e) = self.expect_stmt_end() {
+                        self.errors.push(e);
+                        self.recover_to_next_line();
+                        continue;
+                    }
+                    items.push(stmt);
+                }
+                Err(e) => {
+                    self.errors.push(e);
+                    self.recover_to_next_line();
+                }
+            }
+        }
+        if self.errors.is_empty() {
+            Ok(Program { items })
+        } else {
+            Err(std::mem::take(&mut self.errors))
+        }
+    }
+
+    fn recover_to_next_line(&mut self) {
+        while !matches!(self.peek_kind(), TokenKind::Newline | TokenKind::Eof) {
+            self.advance();
+        }
+        if matches!(self.peek_kind(), TokenKind::Newline) {
+            self.advance();
+        }
+    }
+
+    fn parse_statement(&mut self) -> Result<Stmt, ParseError> {
+        let tok = self.peek().clone();
+        match &tok.kind {
+            TokenKind::Ident(name) => match name.as_str() {
+                "let" => self.parse_let(false),
+                "const" => self.parse_const(false),
+                "set" => self.parse_set(),
+                "function" => self.try_declaration(|p| p.parse_function(false)),
+                "class" => self.try_declaration(|p| p.parse_class(false)),
+                "interface" => self.try_declaration(|p| p.parse_interface(false)),
+                "enum" => self.try_declaration(|p| p.parse_enum(false)),
+                "type" => self.try_declaration(|p| p.parse_type_alias()),
+                "pub" => self.try_declaration(|p| p.parse_pub()),
+                "if" => self.parse_if(),
+                "for" => self.parse_for(),
+                "while" => self.parse_while(),
+                "match" => self.parse_match(),
+                "try" => self.parse_try(),
+                "throw" => self.parse_throw(),
+                "return" => self.parse_return(),
+                "break" => {
+                    let sp = self.advance().span;
+                    if self.loop_depth == 0 {
+                        return Err(ParseError::new("break 只能出现在 for/while 循环内", sp));
+                    }
+                    Ok(Stmt::Break { span: sp })
+                }
+                "continue" => {
+                    let sp = self.advance().span;
+                    if self.loop_depth == 0 {
+                        return Err(ParseError::new("continue 只能出现在 for/while 循环内", sp));
+                    }
+                    Ok(Stmt::Continue { span: sp })
+                }
+                "module" => self.parse_module(),
+                "import" => self.parse_import(),
+                "async" => {
+                    // `async` is reserved for a future async-function feature.
+                    // Only flag it in a declaration-looking position; a bare
+                    // `async ...` command line keeps its original argv.
+                    let next_is_decl = matches!(
+                        self.peek_n(1).kind,
+                        TokenKind::Ident(ref s)
+                            if matches!(
+                                s.as_str(),
+                                "function" | "method" | "class" | "interface" | "enum" | "constructor"
+                            )
+                    );
+                    if next_is_decl {
+                        Err(ParseError::fatal(
+                            "当前版本尚不支持 async 异步函数",
+                            tok.span,
+                        ))
+                    } else {
+                        let line = self.parse_command_chain()?;
+                        Ok(Stmt::Command {
+                            span: line.span,
+                            line,
+                        })
+                    }
+                }
+                "capture" => {
+                    let sp = self.advance().span;
+                    let pipe = self.parse_pipeline(CaptureMode::Capture)?;
+                    let line = CommandLine {
+                        span: Span::merge(sp, pipe.span),
+                        items: vec![ChainItem {
+                            op: ChainOp::First,
+                            background: false,
+                            pipeline: pipe,
+                        }],
+                    };
+                    Ok(Stmt::Command { line, span: sp })
+                }
+                "run" => {
+                    let sp = self.advance().span;
+                    let pipe = self.parse_pipeline(CaptureMode::Run)?;
+                    let line = CommandLine {
+                        span: Span::merge(sp, pipe.span),
+                        items: vec![ChainItem {
+                            op: ChainOp::First,
+                            background: false,
+                            pipeline: pipe,
+                        }],
+                    };
+                    Ok(Stmt::Command { line, span: sp })
+                }
+                "command" | "shell" => {
+                    let line = self.parse_command_chain()?;
+                    Ok(Stmt::Command {
+                        span: line.span,
+                        line,
+                    })
+                }
+                "else" | "case" | "default" | "catch" => Err(ParseError::new(
+                    format!("'{}' 没有对应的前置语句", name),
+                    tok.span,
+                )),
+                "true" | "false" | "null" => {
+                    // A standalone literal at statement start is a command
+                    // invocation (e.g. `true`, `false`), not a discarded
+                    // expression statement.  Inside an expression (`if true`,
+                    // `let x false`) the expression parser still yields Bool/Null.
+                    let line = self.parse_command_chain()?;
+                    Ok(Stmt::Command {
+                        span: line.span,
+                        line,
+                    })
+                }
+                "not" | "and" | "or" => {
+                    let expr = self.parse_expression()?;
+                    let sp = expr.span();
+                    Ok(Stmt::Expr { expr, span: sp })
+                }
+                _ => {
+                    // If the first word is a variable declared in lexical
+                    // scope, the statement is an expression statement (try
+                    // expression first, fall back to a method command such as
+                    // `user.greet "Bob"`).  Otherwise it is a command line.
+                    if self.is_declared_var(name) {
+                        let save = self.pos;
+                        match self.parse_expression() {
+                            Ok(expr) if self.at_stmt_end() => {
+                                let sp = expr.span();
+                                return Ok(Stmt::Expr { expr, span: sp });
+                            }
+                            Ok(_) => {}
+                            // Fatal diagnostics (depth budget, unsupported
+                            // features) must not be rolled back to a command.
+                            Err(e) if e.fatal => return Err(e),
+                            Err(_) => {}
+                        }
+                        self.pos = save;
+                    }
+                    let line = self.parse_command_chain()?;
+                    Ok(Stmt::Command {
+                        span: line.span,
+                        line,
+                    })
+                }
+            },
+            TokenKind::Number(_) | TokenKind::Minus => {
+                // A command name may start with digits (e.g. Linux `7z`), and a
+                // leading `-` (e.g. `-5`) is likewise attempted as a command
+                // rather than silently evaluated and discarded.  Glued
+                // number+ident (e.g. `7z`) is still combined by the command
+                // word parser.
+                let line = self.parse_command_chain()?;
+                Ok(Stmt::Command {
+                    span: line.span,
+                    line,
+                })
+            }
+            TokenKind::StringSingle(_)
+            | TokenKind::StringDouble(_)
+            | TokenKind::LParen
+            | TokenKind::Plus
+            | TokenKind::DollarLParen => {
+                let expr = self.parse_expression()?;
+                let sp = expr.span();
+                Ok(Stmt::Expr { expr, span: sp })
+            }
+            // External command paths and the `[` test command must be usable
+            // without a `command` prefix (zero-rewrite Linux rule).
+            TokenKind::Dot | TokenKind::Slash | TokenKind::Tilde | TokenKind::LBracket => {
+                let line = self.parse_command_chain()?;
+                Ok(Stmt::Command {
+                    span: line.span,
+                    line,
+                })
+            }
+            TokenKind::LBrace => Err(ParseError::new("这里不能直接出现代码块", tok.span)),
+            _ => Err(ParseError::new(
+                format!("无法识别的语句开头 {}", self.token_desc(&tok)),
+                tok.span,
+            )),
+        }
+    }
+
+    #[allow(dead_code)]
+    fn next_is_expression_operator(&self) -> bool {
+        matches!(
+            self.peek_n(1).kind,
+            TokenKind::Plus
+                | TokenKind::Minus
+                | TokenKind::Star
+                | TokenKind::Slash
+                | TokenKind::Percent
+                | TokenKind::EqEq
+                | TokenKind::NotEq
+                | TokenKind::Lt
+                | TokenKind::Gt
+                | TokenKind::LtEq
+                | TokenKind::GtEq
+        ) || matches!(&self.peek_n(1).kind, TokenKind::Ident(s) if s == "and" || s == "or")
+    }
+
+    fn parse_pub(&mut self) -> Result<Stmt, ParseError> {
+        let pub_tok = self.advance();
+        if self.is_ident("function") {
+            return self.parse_function(true);
+        }
+        if self.is_ident("class") {
+            return self.parse_class(true);
+        }
+        if self.is_ident("enum") {
+            return self.parse_enum(true);
+        }
+        if self.is_ident("interface") {
+            return self.parse_interface(true);
+        }
+        if self.is_ident("let") {
+            return self.parse_let(true);
+        }
+        if self.is_ident("const") {
+            return self.parse_const(true);
+        }
+        Err(ParseError::new(
+            "pub 只能放在 function、class、interface、enum（或 let/const）声明前",
+            pub_tok.span,
+        ))
+    }
+
+    fn parse_let(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        let (name, name_sp) = self.expect_ident("变量名")?;
+        let mut span = Span::merge(kw.span, name_sp);
+        let ty = self.parse_optional_type()?;
+        if self.at_stmt_end() {
+            return Err(ParseError::new("let 缺少初始值", self.peek().span));
+        }
+        let value = if self.is_ident("capture") {
+            let cap = self.advance();
+            let pipe = self.parse_pipeline(CaptureMode::Capture)?;
+            span = Span::merge(span, Span::merge(cap.span, pipe.span));
+            ValueSource::Command(pipe)
+        } else if self.is_ident("run") {
+            let run = self.advance();
+            let pipe = self.parse_pipeline(CaptureMode::Run)?;
+            span = Span::merge(span, Span::merge(run.span, pipe.span));
+            ValueSource::Command(pipe)
+        } else {
+            // Guide 3.12: let value is an expression when the first word is a
+            // literal, variable, '(', unary op or member access; otherwise it
+            // is a command/pipeline.  We approximate the compile-time
+            // declaration check with the parser's lexical variable table.
+            let try_expr_first = self.let_value_starts_expression();
+            let mut leftover_after_expr = false;
+            if try_expr_first {
+                let save = self.pos;
+                match self.parse_expression() {
+                    Ok(expr) => {
+                        if self.at_stmt_end() {
+                            let sp = Span::merge(span, expr.span());
+                            self.declare_var(&name);
+                            return Ok(Stmt::Let {
+                                name,
+                                ty,
+                                value: ValueSource::Expr(expr),
+                                is_pub,
+                                span: sp,
+                            });
+                        }
+                        leftover_after_expr = true;
+                    }
+                    Err(e) => {
+                        self.pos = save;
+                        return Err(e);
+                    }
+                }
+                self.pos = save;
+            }
+            if matches!(self.peek_kind(), TokenKind::Ident(_)) {
+                let pipe_res = self.parse_pipeline(CaptureMode::None);
+                match pipe_res {
+                    Ok(pipe) if self.at_stmt_end() => {
+                        let sp = Span::merge(span, pipe.span);
+                        ValueSource::Command(pipe_into_span(pipe, sp))
+                    }
+                    Ok(pipe) => {
+                        return Err(ParseError::new(
+                            format!("let 值后有多余内容 {}", self.token_desc(self.peek())),
+                            Span::merge(pipe.span, self.peek().span),
+                        ));
+                    }
+                    Err(pipe_err) => return Err(pipe_err),
+                }
+            } else if leftover_after_expr {
+                return Err(ParseError::new(
+                    format!("let 值后有多余内容 {}", self.token_desc(self.peek())),
+                    self.peek().span,
+                ));
+            } else {
+                return Err(ParseError::new(
+                    format!("let 值无效，遇到 {}", self.token_desc(self.peek())),
+                    self.peek().span,
+                ));
+            }
+        };
+        if !self.at_stmt_end() {
+            return Err(ParseError::new(
+                format!("let 值后有多余内容 {}", self.token_desc(self.peek())),
+                self.peek().span,
+            ));
+        }
+        let sp = Span::merge(span, self.prev_span());
+        self.declare_var(&name);
+        Ok(Stmt::Let {
+            name,
+            ty,
+            value,
+            is_pub,
+            span: sp,
+        })
+    }
+
+    fn prev_span(&self) -> Span {
+        if self.pos == 0 {
+            self.peek().span
+        } else {
+            self.tokens[self.pos - 1].span
+        }
+    }
+
+    fn let_value_starts_expression(&self) -> bool {
+        match self.peek_kind() {
+            TokenKind::Number(_)
+            | TokenKind::StringSingle(_)
+            | TokenKind::StringDouble(_)
+            | TokenKind::LParen
+            | TokenKind::Minus
+            | TokenKind::Plus
+            | TokenKind::DollarLParen => true,
+            TokenKind::Ident(n) => {
+                if self.callable_names.contains(n) && !self.is_declared_var(n) {
+                    // A declared function/class is a command word: `let x f -1`
+                    // is a call, not the expression `f - 1`.
+                    return false;
+                }
+                if matches!(
+                    n.as_str(),
+                    "true" | "false" | "null" | "not" | "self" | "status" | "last_job"
+                ) || self.is_declared_var(n)
+                {
+                    return true;
+                }
+                match &self.peek_n(1).kind {
+                    TokenKind::Plus
+                    | TokenKind::Minus
+                    | TokenKind::Star
+                    | TokenKind::Slash
+                    | TokenKind::Percent
+                    | TokenKind::EqEq
+                    | TokenKind::NotEq
+                    | TokenKind::Lt
+                    | TokenKind::Gt
+                    | TokenKind::LtEq
+                    | TokenKind::GtEq
+                    | TokenKind::Dot
+                    | TokenKind::Colon => true,
+                    TokenKind::Ident(s) => s == "and" || s == "or",
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Reject generic argument lists (`List<Int>`, `C<T>`) at a type or
+    /// declaration position; generics are not part of this version.
+    fn reject_generic_args(&self, name_span: Span) -> Result<(), ParseError> {
+        if matches!(self.peek_kind(), TokenKind::Lt) {
+            Err(ParseError::fatal(
+                "当前版本尚不支持泛型类型参数（如 List<Int>）",
+                self.peek().span,
+            ))
+        } else {
+            let _ = name_span;
+            Ok(())
+        }
+    }
+
+    fn parse_optional_type(&mut self) -> Result<Option<String>, ParseError> {
+        if matches!(self.peek_kind(), TokenKind::Colon) {
+            self.advance();
+            let (ty, ty_span) = self.expect_ident("类型名")?;
+            self.reject_generic_args(ty_span)?;
+            Ok(Some(ty))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn parse_const(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        let (name, _) = self.expect_ident("常量名")?;
+        let ty = self.parse_optional_type()?;
+        if self.at_stmt_end() {
+            return Err(ParseError::new("const 缺少表达式", self.peek().span));
+        }
+        let expr = self.parse_expression()?;
+        let sp = Span::merge(kw.span, expr.span());
+        self.declare_var(&name);
+        Ok(Stmt::Const {
+            name,
+            ty,
+            value: expr,
+            is_pub,
+            span: sp,
+        })
+    }
+
+    fn parse_set(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        let (name, name_sp) = self.expect_ident("赋值目标")?;
+        let mut expr = Expr::Var(name, name_sp);
+        let mut span = Span::merge(kw.span, name_sp);
+        while matches!(self.peek_kind(), TokenKind::Dot) {
+            self.advance();
+            let (field, fsp) = self.expect_ident("字段名")?;
+            expr = Expr::Member(Box::new(expr), field, fsp);
+            span = Span::merge(span, fsp);
+        }
+        if self.at_stmt_end() {
+            return Err(ParseError::new("set 缺少值", self.peek().span));
+        }
+        let value = self.parse_expression()?;
+        span = Span::merge(span, value.span());
+        let target = match expr {
+            Expr::Var(n, s) => AssignTarget::Var(n, s),
+            Expr::Member(_, _, _) => {
+                // flatten only the last member for the AST assignment target
+                let (base, field, fsp) = match expr_unwrap_member(expr) {
+                    Some(v) => v,
+                    None => return Err(ParseError::new("无效的赋值目标", span)),
+                };
+                AssignTarget::Member(Box::new(base), field, fsp)
+            }
+            _ => return Err(ParseError::new("无效的赋值目标", span)),
+        };
+        Ok(Stmt::Set {
+            target,
+            value,
+            span,
+        })
+    }
+
+    fn parse_function(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
+        let kw = self.advance(); // function
+        let (name, name_span) = self.expect_ident("函数名")?;
+        self.reject_generic_args(name_span)?;
+        let params = self.parse_params()?;
+        let returns = self.parse_returns()?;
+        let saved_loop = self.loop_depth;
+        self.loop_depth = 0;
+        let bindings: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+        let body = self.parse_block_with_bindings(&bindings)?;
+        self.loop_depth = saved_loop;
+        let span = Span::merge(kw.span, body.span);
+        Ok(Stmt::Function(FunctionDef {
+            name,
+            params,
+            returns,
+            body,
+            is_pub,
+            span,
+        }))
+    }
+
+    fn parse_params(&mut self) -> Result<Vec<Param>, ParseError> {
+        let mut params = Vec::new();
+        loop {
+            match self.peek().clone() {
+                Token {
+                    kind: TokenKind::Ident(s),
+                    span,
+                    ..
+                } => {
+                    if s == "returns" && matches!(self.peek_n(1).kind, TokenKind::Colon) {
+                        break;
+                    }
+                    if s == "returns" {
+                        break;
+                    }
+                    // Stop if a block starts unexpectedly; valid params are identifiers.
+                    self.advance();
+                    let ty = self.parse_optional_type()?;
+                    params.push(Param { name: s, ty, span });
+                }
+                _ => break,
+            }
+        }
+        Ok(params)
+    }
+
+    fn parse_returns(&mut self) -> Result<Option<String>, ParseError> {
+        if self.is_ident("returns") && matches!(self.peek_n(1).kind, TokenKind::Colon) {
+            self.advance();
+            self.advance();
+            let (ty, ty_span) = self.expect_ident("返回类型")?;
+            self.reject_generic_args(ty_span)?;
+            Ok(Some(ty))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn parse_class(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
+        let kw = self.advance(); // class
+        let (name, name_span) = self.expect_ident("类名")?;
+        self.reject_generic_args(name_span)?;
+        let extends = if self.eat_ident("extends") {
+            let (parent, parent_span) = self.expect_ident("父类名")?;
+            self.reject_generic_args(parent_span)?;
+            Some(parent)
+        } else {
+            None
+        };
+        let mut implements = Vec::new();
+        if self.eat_ident("implements") {
+            loop {
+                let (iface, iface_span) = self.expect_ident("接口名")?;
+                self.reject_generic_args(iface_span)?;
+                implements.push(iface);
+                if !matches!(self.peek_kind(), TokenKind::Comma) {
+                    break;
+                }
+                self.advance();
+            }
+        }
+        self.expect_kind(&TokenKind::LBrace, "class 后需要 '{'")?;
+        let mut fields = Vec::new();
+        let mut methods = Vec::new();
+        let mut constructor = None;
+        let mut seen_default = false;
+        loop {
+            self.skip_newlines();
+            if self.check(&TokenKind::RBrace) {
+                let close = self.advance();
+                let span = Span::merge(kw.span, close.span);
+                return Ok(Stmt::Class(ClassDef {
+                    name,
+                    extends: extends.clone(),
+                    implements: implements.clone(),
+                    fields,
+                    methods,
+                    constructor,
+                    is_pub,
+                    span,
+                }));
+            }
+            if self.at_eof() {
+                return Err(ParseError::new("class 缺少 '}'", self.peek().span));
+            }
+            let mut member_pub = false;
+            if self.is_ident("pub") {
+                self.advance();
+                member_pub = true;
+            }
+            if self.is_ident("field") {
+                let fkw = self.advance();
+                let (fname, _) = self.expect_ident("字段名")?;
+                let (fty, fty_span) = self.expect_ident("字段类型")?;
+                self.reject_generic_args(fty_span)?;
+                if fields.iter().any(|f: &FieldDef| f.name == fname) {
+                    return Err(ParseError::new(
+                        format!("字段 '{}' 重复声明", fname),
+                        fkw.span,
+                    ));
+                }
+                fields.push(FieldDef {
+                    name: fname,
+                    ty: fty,
+                    is_pub: member_pub,
+                    span: fkw.span,
+                });
+                self.expect_stmt_end()?;
+            } else if self.is_ident("constructor") {
+                let ckw = self.advance();
+                if constructor.is_some() {
+                    return Err(ParseError::new("一个类只能有一个 constructor", ckw.span));
+                }
+                let params = self.parse_params()?;
+                let saved_loop = self.loop_depth;
+                self.loop_depth = 0;
+                let bindings: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+                let body = self.parse_block_with_bindings(&bindings)?;
+                self.loop_depth = saved_loop;
+                constructor = Some(ConstructorDef {
+                    params,
+                    body: body.clone(),
+                    span: Span::merge(ckw.span, body.span),
+                });
+                self.expect_stmt_end()?;
+            } else if self.is_ident("method") {
+                let mkw = self.advance();
+                let (mname, _) = self.expect_ident("方法名")?;
+                let params = self.parse_params()?;
+                let returns = self.parse_returns()?;
+                let saved_loop = self.loop_depth;
+                self.loop_depth = 0;
+                let bindings: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+                let body = self.parse_block_with_bindings(&bindings)?;
+                self.loop_depth = saved_loop;
+                if methods.iter().any(|m: &FunctionDef| m.name == mname) {
+                    return Err(ParseError::new(
+                        format!("方法 '{}' 重复声明", mname),
+                        mkw.span,
+                    ));
+                }
+                let span = Span::merge(mkw.span, body.span);
+                methods.push(FunctionDef {
+                    name: mname,
+                    params,
+                    returns,
+                    body,
+                    is_pub: member_pub,
+                    span,
+                });
+                self.expect_stmt_end()?;
+            } else {
+                return Err(ParseError::new(
+                    format!(
+                        "class 内需要 field/method/constructor，遇到 {}",
+                        self.token_desc(self.peek())
+                    ),
+                    self.peek().span,
+                ));
+            }
+            let _ = &mut seen_default;
+        }
+    }
+
+    fn parse_interface(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        let (name, name_span) = self.expect_ident("接口名")?;
+        self.reject_generic_args(name_span)?;
+        let mut extends = Vec::new();
+        if self.eat_ident("extends") {
+            loop {
+                let (parent, parent_span) = self.expect_ident("父接口名")?;
+                self.reject_generic_args(parent_span)?;
+                extends.push(parent);
+                if !matches!(self.peek_kind(), TokenKind::Comma) {
+                    break;
+                }
+                self.advance();
+            }
+        }
+        let open = self.expect_kind(&TokenKind::LBrace, "interface 后需要 '{'")?;
+        let mut methods = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.check(&TokenKind::RBrace) {
+                let close = self.advance();
+                return Ok(Stmt::Interface(InterfaceDef {
+                    name,
+                    extends,
+                    methods,
+                    is_pub,
+                    span: Span::merge(kw.span, close.span),
+                }));
+            }
+            if self.at_eof() {
+                return Err(ParseError::new("interface 缺少 '}'", open.span));
+            }
+            let mkw = self.advance();
+            if !matches!(mkw.kind, TokenKind::Ident(ref s) if s == "method") {
+                return Err(ParseError::new(
+                    "interface 内只能声明 method 签名",
+                    mkw.span,
+                ));
+            }
+            let (mname, _) = self.expect_ident("接口方法名")?;
+            let params = self.parse_params()?;
+            let returns = self.parse_returns()?;
+            if methods.iter().any(|m: &FunctionDef| m.name == mname) {
+                return Err(ParseError::new(
+                    format!("接口方法 '{}' 重复声明", mname),
+                    mkw.span,
+                ));
+            }
+            let body = Block {
+                stmts: Vec::new(),
+                span: mkw.span,
+            };
+            methods.push(FunctionDef {
+                name: mname,
+                params,
+                returns,
+                body,
+                is_pub: false,
+                span: mkw.span,
+            });
+            self.expect_stmt_end()?;
+        }
+    }
+
+    fn parse_enum(&mut self, is_pub: bool) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        let (name, name_span) = self.expect_ident("枚举名")?;
+        self.reject_generic_args(name_span)?;
+        self.expect_kind(&TokenKind::LBrace, "enum 后需要 '{'")?;
+        let mut variants = Vec::new();
+        loop {
+            self.skip_newlines();
+            if matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+                continue;
+            }
+            if self.check(&TokenKind::RBrace) {
+                let close = self.advance();
+                if variants.is_empty() {
+                    return Err(ParseError::new("enum 至少需要一个变体", kw.span));
+                }
+                self.declare_var(&name);
+                return Ok(Stmt::Enum(EnumDef {
+                    name,
+                    variants,
+                    is_pub,
+                    span: Span::merge(kw.span, close.span),
+                }));
+            }
+            let (variant, span) = self.expect_ident("枚举变体名")?;
+            if variants.contains(&variant) {
+                return Err(ParseError::new(
+                    format!("枚举变体 '{}' 重复声明", variant),
+                    span,
+                ));
+            }
+            variants.push(variant);
+        }
+    }
+
+    fn parse_type_alias(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        let (name, nspan) = self.expect_ident("类型别名")?;
+        let (target, tspan) = self.expect_ident("目标类型")?;
+        self.reject_generic_args(tspan)?;
+        // A type alias commits as a declaration only when it does not shadow a
+        // shell builtin/external command name.  An undeclared or cyclic target
+        // still commits; cycle/undeclared checking lives in the semantics pass.
+        // Anything else rolls back through `try_declaration` and runs as a raw
+        // Linux command line (e.g. `type echo extra`), keeping the original
+        // token/argv/meaning.
+        if is_shell_command_name(&name) {
+            return Err(ParseError::new(
+                format!("类型别名 '{}' 遮蔽命令，按原命令处理", name),
+                nspan,
+            ));
+        }
+        let span = Span::merge(kw.span, kw.span);
+        Ok(Stmt::TypeAlias(TypeAliasDef { name, target, span }))
+    }
+
+    fn parse_block(&mut self) -> Result<Block, ParseError> {
+        self.parse_block_with_bindings(&[])
+    }
+
+    fn parse_block_with_bindings(&mut self, bindings: &[String]) -> Result<Block, ParseError> {
+        let open = self.expect_kind(&TokenKind::LBrace, "代码块需要 '{'")?;
+        let _guard = self.depth_guard(open.span)?;
+        self.push_scope(bindings);
+        let result = (|| -> Result<Block, ParseError> {
+            let mut stmts = Vec::new();
+            loop {
+                self.skip_newlines();
+                if self.check(&TokenKind::RBrace) {
+                    let close = self.advance();
+                    return Ok(Block {
+                        stmts,
+                        span: Span::merge(open.span, close.span),
+                    });
+                }
+                if self.at_eof() {
+                    return Err(ParseError::new("代码块缺少 '}'", open.span));
+                }
+                let stmt = self.parse_statement()?;
+                self.expect_stmt_end()?;
+                stmts.push(stmt);
+            }
+        })();
+        self.pop_scope();
+        result
+    }
+
+    fn parse_if(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        let cond = self.parse_expression()?;
+        let then_block = self.parse_block()?;
+        let mut span = Span::merge(kw.span, then_block.span);
+        let mut else_block = None;
+        // Look ahead past newlines without consuming them unless an else exists.
+        let mut j = self.pos;
+        while matches!(
+            self.tokens.get(j).map(|t| &t.kind),
+            Some(TokenKind::Newline)
+        ) {
+            j += 1;
+        }
+        if matches!(self.tokens.get(j).map(|t| &t.kind), Some(TokenKind::Ident(s)) if s == "else") {
+            self.pos = j;
+            let else_tok = self.advance();
+            self.skip_newlines();
+            if self.is_ident("if") {
+                // `else if` recurses through parse_if directly; count this
+                // chain edge as one nesting layer alongside blocks and parens.
+                let _guard = self.depth_guard(else_tok.span)?;
+                let nested = self.parse_if()?;
+                let nsp = stmt_span(&nested);
+                let block = Block {
+                    stmts: vec![nested],
+                    span: Span::merge(else_tok.span, nsp),
+                };
+                span = Span::merge(span, block.span);
+                else_block = Some(block);
+            } else {
+                let block = self.parse_block()?;
+                span = Span::merge(span, block.span);
+                else_block = Some(block);
+            }
+        }
+        Ok(Stmt::If {
+            cond,
+            then_block,
+            else_block,
+            span,
+        })
+    }
+
+    fn parse_for(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        let (var, _) = self.expect_ident("循环变量名")?;
+        if !self.eat_ident("in") {
+            return Err(ParseError::new(
+                "for 语法为 for item in list { ... }",
+                self.peek().span,
+            ));
+        }
+        let iter = self.parse_expression()?;
+        self.loop_depth += 1;
+        let body = self.parse_block_with_bindings(&[var.clone()]);
+        self.loop_depth -= 1;
+        let body = body?;
+        let span = Span::merge(kw.span, body.span);
+        Ok(Stmt::For {
+            var,
+            iter,
+            body,
+            span,
+        })
+    }
+
+    fn parse_while(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        let cond = self.parse_expression()?;
+        self.loop_depth += 1;
+        let body = self.parse_block();
+        self.loop_depth -= 1;
+        let body = body?;
+        let span = Span::merge(kw.span, body.span);
+        Ok(Stmt::While { cond, body, span })
+    }
+
+    fn parse_match(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        let subject = self.parse_expression()?;
+        self.expect_kind(&TokenKind::LBrace, "match 后需要 '{'")?;
+        let mut cases = Vec::new();
+        let mut default = None;
+        loop {
+            self.skip_newlines();
+            if self.check(&TokenKind::RBrace) {
+                let close = self.advance();
+                let span = Span::merge(kw.span, close.span);
+                return Ok(Stmt::Match {
+                    subject,
+                    cases,
+                    default,
+                    span,
+                });
+            }
+            if self.at_eof() {
+                return Err(ParseError::new("match 缺少 '}'", kw.span));
+            }
+            if self.is_ident("case") {
+                let ckw = self.advance();
+                if default.is_some() {
+                    return Err(ParseError::new("default 之后不能再出现 case", ckw.span));
+                }
+                let pattern = self.parse_expression()?;
+                let body = self.parse_block()?;
+                let span = Span::merge(ckw.span, body.span);
+                cases.push(MatchCase {
+                    pattern,
+                    body,
+                    span,
+                });
+            } else if self.is_ident("default") {
+                let dkw = self.advance();
+                if default.is_some() {
+                    return Err(ParseError::new("match 只能有一个 default", dkw.span));
+                }
+                let block = self.parse_block()?;
+                let _ = block.span;
+                default = Some(block);
+            } else {
+                return Err(ParseError::new(
+                    format!(
+                        "match 内需要 case 或 default，遇到 {}",
+                        self.token_desc(self.peek())
+                    ),
+                    self.peek().span,
+                ));
+            }
+        }
+    }
+
+    fn parse_try(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        let body = self.parse_block()?;
+        let mut j = self.pos;
+        while matches!(
+            self.tokens.get(j).map(|t| &t.kind),
+            Some(TokenKind::Newline)
+        ) {
+            j += 1;
+        }
+        if !matches!(self.tokens.get(j).map(|t| &t.kind), Some(TokenKind::Ident(s)) if s == "catch")
+        {
+            return Err(ParseError::new(
+                "try 后需要 catch error { ... }",
+                self.peek().span,
+            ));
+        }
+        self.pos = j;
+        self.advance(); // catch
+        let (catch_var, _) = self.expect_ident("catch 错误变量名")?;
+        let catch_block = self.parse_block_with_bindings(&[catch_var.clone()])?;
+        let span = Span::merge(kw.span, catch_block.span);
+        Ok(Stmt::Try {
+            body,
+            catch_var,
+            catch_block,
+            span,
+        })
+    }
+
+    fn parse_throw(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        if self.at_stmt_end() {
+            return Err(ParseError::new(
+                "throw 缺少数值或错误表达式",
+                self.peek().span,
+            ));
+        }
+        let value = self.parse_expression()?;
+        let span = Span::merge(kw.span, value.span());
+        Ok(Stmt::Throw { value, span })
+    }
+
+    fn parse_return(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        let value = if self.at_stmt_end() {
+            None
+        } else {
+            Some(self.parse_expression()?)
+        };
+        let span = if let Some(v) = &value {
+            Span::merge(kw.span, v.span())
+        } else {
+            kw.span
+        };
+        Ok(Stmt::Return { value, span })
+    }
+
+    fn parse_module(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        let (name, sp) = self.parse_dotted_name()?;
+        Ok(Stmt::Module {
+            name,
+            span: Span::merge(kw.span, sp),
+        })
+    }
+
+    fn parse_import(&mut self) -> Result<Stmt, ParseError> {
+        let kw = self.advance();
+        let (name, sp) = self.parse_dotted_name()?;
+        if let Some(short) = name.rsplit('.').next() {
+            self.declare_var(short);
+        }
+        Ok(Stmt::Import {
+            name,
+            span: Span::merge(kw.span, sp),
+        })
+    }
+
+    fn parse_dotted_name(&mut self) -> Result<(String, Span), ParseError> {
+        let (first, first_sp) = self.expect_ident("模块名")?;
+        let mut name = first;
+        let mut span = first_sp;
+        loop {
+            if !matches!(self.peek_kind(), TokenKind::Dot) {
+                break;
+            }
+            if self.peek().span.start != span.end && !self.peek().glued {
+                break;
+            }
+            self.advance();
+            let (seg, seg_sp) = self.expect_ident("点分模块名的下一段")?;
+            name.push('.');
+            name.push_str(&seg);
+            span = Span::merge(span, seg_sp);
+        }
+        Ok((name, span))
+    }
+
+    // ------------------------------------------------------------------
+    // expressions
+    // ------------------------------------------------------------------
+
+    fn parse_expression(&mut self) -> Result<Expr, ParseError> {
+        self.parse_bp(0)
+    }
+
+    /// Infix operator with its right-binding power (higher = tighter).
+    fn infix_binding(&self) -> Option<(BinOp, u8)> {
+        let kind = self.peek_kind();
+        if let TokenKind::Ident(name) = &kind {
+            return match name.as_str() {
+                "or" => Some((BinOp::Or, 1)),
+                "and" => Some((BinOp::And, 2)),
+                _ => None,
+            };
+        }
+        match kind {
+            TokenKind::EqEq => Some((BinOp::Eq, 3)),
+            TokenKind::NotEq => Some((BinOp::Ne, 3)),
+            TokenKind::Lt => Some((BinOp::Lt, 3)),
+            TokenKind::Gt => Some((BinOp::Gt, 3)),
+            TokenKind::LtEq => Some((BinOp::Le, 3)),
+            TokenKind::GtEq => Some((BinOp::Ge, 3)),
+            TokenKind::Plus => Some((BinOp::Add, 4)),
+            TokenKind::Minus => Some((BinOp::Sub, 4)),
+            TokenKind::Star => Some((BinOp::Mul, 5)),
+            TokenKind::Slash => Some((BinOp::Div, 5)),
+            TokenKind::Percent => Some((BinOp::Mod, 5)),
+            _ => None,
+        }
+    }
+
+    /// Precedence-climbing expression parser.  Folds the old per-precedence
+    /// recursive layers into a single loop so nested parentheses consume far
+    /// fewer stack frames per nesting level.
+    fn parse_bp(&mut self, min_bp: u8) -> Result<Expr, ParseError> {
+        let mut left = self.parse_prefix()?;
+        while let Some((op, bp)) = self.infix_binding() {
+            if bp < min_bp {
+                break;
+            }
+            self.advance();
+            let right = self.parse_bp(bp + 1)?;
+            // Reject chained comparisons (`a < b < c`), matching the old grammar.
+            if matches!(
+                op,
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
+            ) && matches!(
+                self.peek_kind(),
+                TokenKind::EqEq
+                    | TokenKind::NotEq
+                    | TokenKind::Lt
+                    | TokenKind::Gt
+                    | TokenKind::LtEq
+                    | TokenKind::GtEq
+            ) {
+                return Err(ParseError::new(
+                    "不支持链式比较，请写成 a > 1 and a < 10",
+                    self.peek().span,
+                ));
+            }
+            let sp = Span::merge(left.span(), right.span());
+            left = Expr::Binary(Box::new(left), op, Box::new(right), sp);
+        }
+        Ok(left)
+    }
+
+    fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
+        if self.is_ident("not") {
+            let tok = self.advance();
+            let _guard = self.depth_guard(tok.span)?;
+            // `not` binds tighter than `and`/`or` but its operand is a full
+            // comparison-level expression (matching the old grammar:
+            // `not 1 == 2` means `not (1 == 2)`).
+            let inner = self.parse_bp(3)?;
+            let sp = Span::merge(tok.span, inner.span());
+            return Ok(Expr::Unary(UnaryOp::Not, Box::new(inner), sp));
+        }
+        match self.peek_kind() {
+            TokenKind::Minus => {
+                let tok = self.advance();
+                let _guard = self.depth_guard(tok.span)?;
+                let inner = self.parse_prefix()?;
+                let sp = Span::merge(tok.span, inner.span());
+                Ok(Expr::Unary(UnaryOp::Neg, Box::new(inner), sp))
+            }
+            TokenKind::Plus => {
+                let tok = self.advance();
+                let _guard = self.depth_guard(tok.span)?;
+                let inner = self.parse_prefix()?;
+                let sp = Span::merge(tok.span, inner.span());
+                Ok(Expr::Unary(UnaryOp::Pos, Box::new(inner), sp))
+            }
+            _ => self.parse_postfix(),
+        }
+    }
+
+    fn parse_postfix(&mut self) -> Result<Expr, ParseError> {
+        let mut expr = self.parse_primary()?;
+        while matches!(self.peek_kind(), TokenKind::Dot) {
+            self.advance();
+            let (field, fsp) = self.expect_ident("成员名")?;
+            let sp = Span::merge(expr.span(), fsp);
+            expr = Expr::Member(Box::new(expr), field, sp);
+        }
+        Ok(expr)
+    }
+
+    fn parse_primary(&mut self) -> Result<Expr, ParseError> {
+        let tok = self.peek().clone();
+        match &tok.kind {
+            TokenKind::Number(raw) => {
+                self.advance();
+                if raw.contains('.') {
+                    let f: f64 = raw
+                        .parse()
+                        .map_err(|_| ParseError::new("无效的浮点数", tok.span))?;
+                    Ok(Expr::Literal(Literal::Float(f), tok.span))
+                } else {
+                    let i: i64 = raw
+                        .parse()
+                        .map_err(|_| ParseError::new("整数超出 64 位范围", tok.span))?;
+                    Ok(Expr::Literal(Literal::Int(i), tok.span))
+                }
+            }
+            TokenKind::StringSingle(raw) => {
+                self.advance();
+                Ok(Expr::Literal(Literal::Text(raw.clone()), tok.span))
+            }
+            TokenKind::StringDouble(raw) => {
+                self.advance();
+                Ok(Expr::Literal(
+                    Literal::Text(decode_lang_string(raw)),
+                    tok.span,
+                ))
+            }
+            TokenKind::DollarLParen => {
+                self.advance();
+                let line = self.parse_command_substitution(tok.span)?;
+                let sp = self.prev_span();
+                Ok(Expr::CommandSubst(
+                    Box::new(line),
+                    Span::merge(tok.span, sp),
+                ))
+            }
+            TokenKind::LParen => {
+                self.advance();
+                let expr = self.parse_parenthesized_content(tok.span)?;
+                let close = self.expect_kind(&TokenKind::RParen, "括号没有闭合，缺少 ')'")?;
+                match expr {
+                    Expr::CommandExpr(p, _) => {
+                        Ok(Expr::CommandExpr(p, Span::merge(tok.span, close.span)))
+                    }
+                    other => Ok(other),
+                }
+            }
+            TokenKind::Ident(name) => {
+                self.advance();
+                match name.as_str() {
+                    "true" => Ok(Expr::Literal(Literal::Bool(true), tok.span)),
+                    "false" => Ok(Expr::Literal(Literal::Bool(false), tok.span)),
+                    "null" => Ok(Expr::Literal(Literal::Null, tok.span)),
+                    "super" => Err(ParseError::fatal(
+                        "当前版本尚不支持 super 关键字（父类成员访问）",
+                        tok.span,
+                    )),
+                    "and" | "or" => Err(ParseError::new(
+                        format!("'{}' 前面缺少左操作数", name),
+                        tok.span,
+                    )),
+                    _ => Ok(Expr::Var(name.clone(), tok.span)),
+                }
+            }
+            TokenKind::Var(name) => Err(ParseError::new(
+                format!(
+                    "表达式里引用变量直接写 {}，不要写 ${}（命令参数里才使用 $name）",
+                    name, name
+                ),
+                tok.span,
+            )),
+            _ => Err(ParseError::new(
+                format!("这里需要表达式，遇到 {}", self.token_desc(&tok)),
+                tok.span,
+            )),
+        }
+    }
+
+    fn parse_parenthesized_content(&mut self, open_span: Span) -> Result<Expr, ParseError> {
+        let _guard = self.depth_guard(open_span)?;
+        if self.is_ident("capture") {
+            self.advance();
+            let pipe = self.parse_pipeline(CaptureMode::Capture)?;
+            let sp = Span::merge(open_span, pipe.span);
+            Ok(Expr::CommandExpr(Box::new(pipe), sp))
+        } else if self.is_ident("run") {
+            self.advance();
+            let pipe = self.parse_pipeline(CaptureMode::Run)?;
+            let sp = Span::merge(open_span, pipe.span);
+            Ok(Expr::CommandExpr(Box::new(pipe), sp))
+        } else {
+            if self.at_eof() {
+                return Err(ParseError::new("括号内缺少表达式", self.peek().span));
+            }
+            // Known functions/classes (and builtins) look like command calls
+            // inside parentheses, so `(f -1)` is a call with a negative
+            // argument rather than the subtraction `f - 1`.
+            let first_ident = match self.peek_kind() {
+                TokenKind::Ident(n) => Some(n.clone()),
+                _ => None,
+            };
+            if let Some(name) = &first_ident {
+                let is_builtin = matches!(
+                    name.as_str(),
+                    "cd" | "pwd"
+                        | "echo"
+                        | "read"
+                        | "export"
+                        | "unset"
+                        | "exit"
+                        | "command"
+                        | "shell"
+                );
+                if !self.is_declared_var(name) && (self.callable_names.contains(name) || is_builtin)
+                {
+                    let pipe = self.parse_pipeline(CaptureMode::None)?;
+                    let sp = Span::merge(open_span, pipe.span);
+                    return Ok(Expr::InlineCommand(Box::new(pipe), sp));
+                }
+            }
+            // `(obj.method -5)` with a space before `-` and no space before
+            // `5` is a command call with a negative literal argument.
+            if let Some(_) = &first_ident {
+                if self.is_declared_var(first_ident.as_ref().unwrap())
+                    && matches!(self.peek_n(1).kind, TokenKind::Dot)
+                    && matches!(self.peek_n(2).kind, TokenKind::Ident(_))
+                {
+                    let member_end = self.peek_n(2).span.end;
+                    let sign_ok = matches!(self.peek_n(3).kind, TokenKind::Minus | TokenKind::Plus);
+                    let num_ok = matches!(self.peek_n(4).kind, TokenKind::Number(_));
+                    let rparen_ok = matches!(self.peek_n(5).kind, TokenKind::RParen);
+                    let minus = self.peek_n(3).span;
+                    let num = self.peek_n(4).span;
+                    if sign_ok
+                        && num_ok
+                        && rparen_ok
+                        && minus.start > member_end
+                        && minus.end == num.start
+                    {
+                        let pipe = self.parse_pipeline(CaptureMode::None)?;
+                        let sp = Span::merge(open_span, pipe.span);
+                        return Ok(Expr::InlineCommand(Box::new(pipe), sp));
+                    }
+                }
+            }
+            // Try a pure expression first; if tokens remain before ')', parse
+            // the content as an inline command (e.g. `(fact 5)` or
+            // `(user.greet "Bob")`) whose last_value becomes the expression value.
+            let save = self.pos;
+            match self.parse_expression() {
+                Ok(expr) if matches!(self.peek_kind(), TokenKind::RParen) => return Ok(expr),
+                Ok(_) => {}
+                // Fatal diagnostics (depth budget, unsupported features) must
+                // not be rolled back to an inline command parse.
+                Err(e) if e.fatal => return Err(e),
+                Err(_) => {}
+            }
+            self.pos = save;
+            let pipe = self.parse_pipeline(CaptureMode::None)?;
+            let sp = Span::merge(open_span, pipe.span);
+            Ok(Expr::InlineCommand(Box::new(pipe), sp))
+        }
+    }
+
+    fn parse_command_substitution(&mut self, open_span: Span) -> Result<CommandLine, ParseError> {
+        let _guard = self.depth_guard(open_span)?;
+        self.skip_newlines();
+        if self.at_eof() {
+            return Err(ParseError::new("$() 内缺少命令", open_span));
+        }
+        let line = self.parse_command_chain()?;
+        self.skip_newlines();
+        if !self.check(&TokenKind::RParen) {
+            return Err(ParseError::new(
+                "$() 缺少右括号 ')'",
+                Span::merge(open_span, line.span),
+            ));
+        }
+        self.advance();
+        Ok(line)
+    }
+
+    // ------------------------------------------------------------------
+    // commands, pipelines, arguments
+    // ------------------------------------------------------------------
+
+    fn parse_command_chain(&mut self) -> Result<CommandLine, ParseError> {
+        let start = self.peek().span;
+        let first = self.parse_pipeline(CaptureMode::None)?;
+        let mut end = first.span;
+        let mut items = vec![ChainItem {
+            op: ChainOp::First,
+            background: false,
+            pipeline: first,
+        }];
+        loop {
+            match self.peek_kind() {
+                TokenKind::Semi => {
+                    self.advance();
+                    if self.at_chain_end() {
+                        break;
+                    }
+                    let p = self.parse_pipeline(CaptureMode::None)?;
+                    end = p.span;
+                    items.push(ChainItem {
+                        op: ChainOp::Always,
+                        background: false,
+                        pipeline: p,
+                    });
+                }
+                TokenKind::AndAnd => {
+                    self.advance();
+                    self.skip_newlines();
+                    let p = self.parse_pipeline(CaptureMode::None)?;
+                    end = p.span;
+                    items.push(ChainItem {
+                        op: ChainOp::And,
+                        background: false,
+                        pipeline: p,
+                    });
+                }
+                TokenKind::OrOr => {
+                    self.advance();
+                    self.skip_newlines();
+                    let p = self.parse_pipeline(CaptureMode::None)?;
+                    end = p.span;
+                    items.push(ChainItem {
+                        op: ChainOp::Or,
+                        background: false,
+                        pipeline: p,
+                    });
+                }
+                TokenKind::Amp => {
+                    self.advance();
+                    if let Some(last) = items.last_mut() {
+                        last.background = true;
+                    }
+                    if self.at_chain_end() {
+                        break;
+                    }
+                    let p = self.parse_pipeline(CaptureMode::None)?;
+                    end = p.span;
+                    items.push(ChainItem {
+                        op: ChainOp::Always,
+                        background: false,
+                        pipeline: p,
+                    });
+                }
+                _ => break,
+            }
+        }
+        Ok(CommandLine {
+            items,
+            span: Span::merge(start, end),
+        })
+    }
+
+    fn at_chain_end(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            TokenKind::Newline
+                | TokenKind::Eof
+                | TokenKind::RBrace
+                | TokenKind::RParen
+                | TokenKind::Semi
+        )
+    }
+
+    fn parse_pipeline(&mut self, mode: CaptureMode) -> Result<Pipeline, ParseError> {
+        let mut stages = Vec::new();
+        let first = self.parse_stage()?;
+        let mut span = first.span;
+        stages.push(first);
+        while matches!(self.peek_kind(), TokenKind::Pipe) {
+            self.advance();
+            self.skip_newlines();
+            let stage = self.parse_stage()?;
+            span = Span::merge(span, stage.span);
+            stages.push(stage);
+        }
+        Ok(Pipeline { mode, stages, span })
+    }
+
+    fn at_stage_end(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            TokenKind::Newline
+                | TokenKind::Eof
+                | TokenKind::RBrace
+                | TokenKind::RParen
+                | TokenKind::Pipe
+                | TokenKind::OrOr
+                | TokenKind::AndAnd
+                | TokenKind::Amp
+                | TokenKind::Semi
+                | TokenKind::LBrace
+        )
+    }
+
+    fn parse_stage(&mut self) -> Result<CommandStage, ParseError> {
+        let start_span = self.peek().span;
+        let mut env_prefix = Vec::new();
+        while self.try_parse_env_assign(&mut env_prefix)? {}
+        if self.at_stage_end() {
+            // A standalone `NAME=value` with no following command is a shell
+            // variable assignment (not a command prefix).  It is recorded with
+            // an empty command name; the runtime applies the assignment to the
+            // current shell environment.
+            if !env_prefix.is_empty() {
+                let end_span = self.prev_span();
+                return Ok(CommandStage {
+                    name: String::new(),
+                    args: Vec::new(),
+                    redirects: Vec::new(),
+                    env_prefix,
+                    force_external: false,
+                    span: Span::merge(start_span, end_span),
+                });
+            }
+            return Err(ParseError::new("管道阶段缺少命令名", self.peek().span));
+        }
+        let mut force_external = false;
+        if self.is_ident("command") {
+            let cmd_tok = self.advance();
+            force_external = true;
+            if self.at_stage_end() {
+                return Err(ParseError::new("command 后需要外部命令名", cmd_tok.span));
+            }
+        }
+        let (name, name_span) = self.parse_command_word()?;
+        let mut args = Vec::new();
+        let mut redirects = Vec::new();
+        loop {
+            if self.at_stage_end() {
+                break;
+            }
+            match self.peek_kind().clone() {
+                TokenKind::Gt => {
+                    let tok = self.advance();
+                    let target = self.parse_redirect_target("'>' 后缺少重定向目标")?;
+                    redirects.push(Redirect::Out(target, tok.span));
+                }
+                TokenKind::GtGt => {
+                    let tok = self.advance();
+                    let target = self.parse_redirect_target("'>>' 后缺少重定向目标")?;
+                    redirects.push(Redirect::Append(target, tok.span));
+                }
+                TokenKind::Lt => {
+                    let tok = self.advance();
+                    let target = self.parse_redirect_target("'<' 后缺少输入文件")?;
+                    redirects.push(Redirect::In(target, tok.span));
+                }
+                TokenKind::RedirectErr => {
+                    let tok = self.advance();
+                    let target = self.parse_redirect_target("'2>' 后缺少重定向目标")?;
+                    redirects.push(Redirect::Err(target, tok.span));
+                }
+                TokenKind::RedirectErrAppend => {
+                    let tok = self.advance();
+                    let target = self.parse_redirect_target("'2>>' 后缺少重定向目标")?;
+                    redirects.push(Redirect::ErrAppend(target, tok.span));
+                }
+                TokenKind::RedirectErrToOut => {
+                    let tok = self.advance();
+                    redirects.push(Redirect::ErrToOut(tok.span));
+                }
+                TokenKind::Ellipsis if matches!(self.peek_n(1).kind, TokenKind::Var(_)) => {
+                    self.advance(); // ...
+                    let vtok = self.advance();
+                    let name = match vtok.kind {
+                        TokenKind::Var(n) => n,
+                        _ => unreachable!(),
+                    };
+                    let mut vref = VarRef {
+                        name,
+                        fields: Vec::new(),
+                        is_status: false,
+                    };
+                    let mut end = vtok.span;
+                    while matches!(self.peek_kind(), TokenKind::Dot)
+                        && (self.peek().span.start == end.end || self.peek().glued)
+                    {
+                        self.advance();
+                        let (field, fsp) = self.expect_ident("字段名")?;
+                        vref.fields.push(field);
+                        end = fsp;
+                    }
+                    let expr = varref_to_expr(vref, Span::merge(vtok.span, end));
+                    args.push(Arg::Spread(expr));
+                }
+                TokenKind::LParen => {
+                    let open = self.advance();
+                    let expr = self.parse_parenthesized_content(open.span)?;
+                    let _close =
+                        self.expect_kind(&TokenKind::RParen, "命令参数中的括号没有闭合")?;
+                    args.push(Arg::Expr(expr));
+                }
+                TokenKind::StringDouble(raw) if name == "shell" => {
+                    // The `shell "..."` escape hatch hands the string to the
+                    // system shell verbatim: only unescape outer \" here so the
+                    // shell still sees $HOME, $?, &&, pipes, etc.
+                    let tok = self.advance();
+                    let text = raw.replace("\\\"", "\"");
+                    let w = Word {
+                        parts: vec![WordPart::Lit { text, quoted: true }],
+                        literal: None,
+                        bare_ident: None,
+                        quoted_any: true,
+                        span: tok.span,
+                    };
+                    args.push(Arg::Word(w));
+                }
+                _ => {
+                    let word = self.parse_word_arg()?;
+                    args.push(Arg::Word(word));
+                }
+            }
+        }
+        let end_span = self.prev_span();
+        Ok(CommandStage {
+            name,
+            args,
+            redirects,
+            env_prefix,
+            force_external,
+            span: Span::merge(start_span, Span::merge(name_span, end_span)),
+        })
+    }
+
+    fn parse_redirect_target(&mut self, msg: &str) -> Result<Arg, ParseError> {
+        if self.at_stage_end() {
+            return Err(ParseError::new(msg, self.peek().span));
+        }
+        if matches!(self.peek_kind(), TokenKind::LParen | TokenKind::Ellipsis) {
+            return Err(ParseError::new(msg, self.peek().span));
+        }
+        Ok(Arg::Word(self.parse_word_arg()?))
+    }
+
+    fn try_parse_env_assign(&mut self, out: &mut Vec<EnvAssign>) -> Result<bool, ParseError> {
+        let t0 = self.peek().clone();
+        let t1 = self.peek_n(1).clone();
+        let name = match &t0.kind {
+            TokenKind::Ident(n) => n.clone(),
+            _ => return Ok(false),
+        };
+        if !matches!(t1.kind, TokenKind::Assign) || (t1.span.start != t0.span.end && !t1.glued) {
+            return Ok(false);
+        }
+        self.advance(); // name
+        self.advance(); // =
+        let assign_end = t1.span.end;
+        let value = if !self.at_stage_end()
+            && !matches!(self.peek_kind(), TokenKind::LParen)
+            && (self.peek().span.start == assign_end || self.peek().glued)
+        {
+            Arg::Word(self.parse_word_arg()?)
+        } else {
+            Arg::Word(Word {
+                parts: Vec::new(),
+                literal: Some(String::new()),
+                bare_ident: None,
+                quoted_any: false,
+                span: Span::new(assign_end, assign_end, t0.span.line, t0.span.col),
+            })
+        };
+        out.push(EnvAssign {
+            name,
+            value,
+            span: Span::merge(t0.span, t1.span),
+        });
+        Ok(true)
+    }
+
+    fn parse_command_word(&mut self) -> Result<(String, Span), ParseError> {
+        let tok = self.peek().clone();
+        let start = tok.span;
+        let mut name = String::new();
+        let mut prev_end = start.start;
+        let mut first = true;
+        loop {
+            let t = self.peek().clone();
+            if !first && t.span.start != prev_end && !t.glued {
+                break;
+            }
+            match &t.kind {
+                TokenKind::Ident(s) => {
+                    name.push_str(s);
+                }
+                TokenKind::Number(s) => name.push_str(s),
+                TokenKind::Dot => name.push('.'),
+                TokenKind::Minus => name.push('-'),
+                TokenKind::Plus => name.push('+'),
+                TokenKind::Slash => name.push('/'),
+                TokenKind::Colon => name.push(':'),
+                TokenKind::Escaped(c) => name.push(*c),
+                TokenKind::Symbol(c) => name.push(*c),
+                TokenKind::Question => name.push('?'),
+                TokenKind::Tilde => name.push('~'),
+                TokenKind::LBracket => name.push('['),
+                TokenKind::RBracket => name.push(']'),
+                TokenKind::Assign => name.push('='),
+                TokenKind::StringSingle(_)
+                | TokenKind::StringDouble(_)
+                | TokenKind::Var(_)
+                | TokenKind::Dollar
+                | TokenKind::DollarLParen => {
+                    if first {
+                        return Err(ParseError::new(
+                            "命令名不能是字符串、变量或命令替换",
+                            t.span,
+                        ));
+                    }
+                    break;
+                }
+                _ if t.is_structural() => break,
+                _ => {
+                    if first {
+                        return Err(ParseError::new(
+                            format!("无法识别的命令名 {}", self.token_desc(&t)),
+                            t.span,
+                        ));
+                    }
+                    break;
+                }
+            }
+            if first {
+                first = false;
+            }
+            prev_end = t.span.end;
+            self.advance();
+            if self.at_stage_end() {
+                break;
+            }
+        }
+        if name.is_empty() {
+            return Err(ParseError::new("缺少命令名", start));
+        }
+        Ok((
+            name,
+            Span::merge(start, Span::new(prev_end, prev_end, start.line, start.col)),
+        ))
+    }
+
+    fn parse_word_arg(&mut self) -> Result<Word, ParseError> {
+        let start_span = self.peek().span;
+        let mut parts: Vec<WordPart> = Vec::new();
+        let mut quoted_any = false;
+        let mut first = true;
+        let mut prev_end = start_span.start;
+        loop {
+            let tok = self.peek().clone();
+            if !first && tok.span.start != prev_end && !tok.glued {
+                break;
+            }
+            if tok.is_structural() || matches!(tok.kind, TokenKind::LParen) {
+                break;
+            }
+            match &tok.kind {
+                TokenKind::StringSingle(raw) => {
+                    parts.push(WordPart::Lit {
+                        text: raw.clone(),
+                        quoted: true,
+                    });
+                    quoted_any = true;
+                    prev_end = tok.span.end;
+                    self.advance();
+                }
+                TokenKind::StringDouble(raw) => {
+                    let interp = parse_interp(raw, tok.span)?;
+                    parts.extend(interp);
+                    quoted_any = true;
+                    prev_end = tok.span.end;
+                    self.advance();
+                }
+                TokenKind::Var(name) => {
+                    let name = name.clone();
+                    self.advance();
+                    let mut fields = Vec::new();
+                    let vspan_start = tok.span;
+                    let mut end = tok.span;
+                    // A trailing `.field` is member access only when the
+                    // variable is the first part of the word.  When it glues to
+                    // a preceding literal (`pre$Y.post`), the dot and the rest
+                    // stay plain text per shell concatenation rules.
+                    if parts.is_empty() {
+                        while matches!(self.peek_kind(), TokenKind::Dot)
+                            && (self.peek().span.start == end.end || self.peek().glued)
+                        {
+                            self.advance();
+                            let (field, fsp) = self.expect_ident("字段名")?;
+                            fields.push(field);
+                            end = fsp;
+                        }
+                    }
+                    parts.push(WordPart::Expand(VarRef {
+                        is_status: name == "?",
+                        name,
+                        fields,
+                    }));
+                    prev_end = end.end;
+                    let _ = vspan_start;
+                }
+                TokenKind::DollarLParen => {
+                    let open = tok.span;
+                    self.advance();
+                    let line = self.parse_command_substitution(open)?;
+                    let close_end = self.prev_span();
+                    parts.push(WordPart::CmdSubst(Box::new(line)));
+                    prev_end = close_end.end;
+                }
+                TokenKind::Escaped(c) => {
+                    parts.push(WordPart::Lit {
+                        text: c.to_string(),
+                        quoted: true,
+                    });
+                    quoted_any = true;
+                    prev_end = tok.span.end;
+                    self.advance();
+                }
+                TokenKind::Dollar => {
+                    parts.push(WordPart::Lit {
+                        text: "$".into(),
+                        quoted: false,
+                    });
+                    prev_end = tok.span.end;
+                    self.advance();
+                }
+                _ => {
+                    let raw = &self.src[tok.span.start..tok.span.end];
+                    parts.push(WordPart::Lit {
+                        text: raw.to_string(),
+                        quoted: false,
+                    });
+                    prev_end = tok.span.end;
+                    self.advance();
+                }
+            }
+            first = false;
+            if self.at_stage_end() {
+                break;
+            }
+        }
+        if parts.is_empty() {
+            return Err(ParseError::new("缺少参数", start_span));
+        }
+        let literal = if parts.iter().all(|p| matches!(p, WordPart::Lit { .. })) {
+            let mut s = String::new();
+            for p in &parts {
+                if let WordPart::Lit { text, .. } = p {
+                    s.push_str(text);
+                }
+            }
+            Some(s)
+        } else {
+            None
+        };
+        let bare_ident = if parts.len() == 1 {
+            match &parts[0] {
+                WordPart::Lit {
+                    text,
+                    quoted: false,
+                } if is_identifier_like(text) => Some(text.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let end_span = self.prev_span();
+        Ok(Word {
+            parts,
+            literal,
+            bare_ident,
+            quoted_any,
+            span: Span::merge(start_span, end_span),
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // double-quoted interpolation
+    // ------------------------------------------------------------------
+
+    fn parse_fragment_line(&self, inner: &str, outer: Span) -> Result<CommandLine, ParseError> {
+        match parse_command_line_fragment(inner) {
+            Ok(line) => Ok(line),
+            Err(errs) => {
+                let mut msg = errs
+                    .first()
+                    .map(|e| e.message.clone())
+                    .unwrap_or_else(|| "命令替换解析失败".into());
+                msg = format!("双引号内的命令替换无效：{}", msg);
+                Err(ParseError::new(msg, outer))
+            }
+        }
+    }
+}
+
+fn parse_interp(raw: &str, span: Span) -> Result<Vec<WordPart>, ParseError> {
+    // Parse the inside of a shell-style double quoted string into literal and
+    // expansion parts.  Literal parts stay marked quoted so globbing is off.
+    let mut parts: Vec<WordPart> = Vec::new();
+    let mut lit = String::new();
+    let mut i = 0usize;
+    let bytes = raw.as_bytes();
+    let flush = |lit: &mut String, parts: &mut Vec<WordPart>| {
+        if !lit.is_empty() {
+            parts.push(WordPart::Lit {
+                text: std::mem::take(lit),
+                quoted: true,
+            });
+        }
+    };
+    while i < raw.len() {
+        let c = raw[i..].chars().next().unwrap();
+        if c == '\\' {
+            let next_start = i + 1;
+            if next_start < raw.len() {
+                let n = raw[next_start..].chars().next().unwrap();
+                match n {
+                    '"' => lit.push('"'),
+                    '\\' => lit.push('\\'),
+                    '$' => lit.push('$'),
+                    '\n' => {}
+                    '\r' => {
+                        lit.push('\r');
+                    }
+                    other => {
+                        lit.push('\\');
+                        lit.push(other);
+                    }
+                }
+                i = next_start + n.len_utf8();
+            } else {
+                lit.push('\\');
+                i += 1;
+            }
+            continue;
+        }
+        if c == '$' {
+            if i + 1 < raw.len() && raw[i + 1..].starts_with('(') {
+                flush(&mut lit, &mut parts);
+                let inner_start = i + 2;
+                let close = find_matching_paren(raw, inner_start)
+                    .ok_or_else(|| ParseError::new("双引号内的 $() 缺少右括号 ')'", span))?;
+                let inner = &raw[inner_start..close];
+                let line = parse_interp_command_line(inner, span)?;
+                parts.push(WordPart::CmdSubst(Box::new(line)));
+                i = close + 1;
+                continue;
+            }
+            let rest = &raw[i + 1..];
+            if rest.starts_with('?') {
+                flush(&mut lit, &mut parts);
+                parts.push(WordPart::Expand(VarRef {
+                    name: "?".into(),
+                    fields: Vec::new(),
+                    is_status: true,
+                }));
+                i += 2;
+                continue;
+            }
+            let first = rest.chars().next();
+            if let Some(f) = first {
+                if is_ident_start_char(f) {
+                    flush(&mut lit, &mut parts);
+                    let mut j = i + 1;
+                    let mut name = String::new();
+                    while j < raw.len() {
+                        let ch = raw[j..].chars().next().unwrap();
+                        if is_ident_continue_char(ch) {
+                            name.push(ch);
+                            j += ch.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    let mut fields = Vec::new();
+                    while j < raw.len() && raw[j..].starts_with('.') {
+                        let after = j + 1;
+                        if after < raw.len() {
+                            let ch = raw[after..].chars().next().unwrap();
+                            if is_ident_start_char(ch) {
+                                let mut field = String::new();
+                                let mut k = after;
+                                while k < raw.len() {
+                                    let c2 = raw[k..].chars().next().unwrap();
+                                    if is_ident_continue_char(c2) {
+                                        field.push(c2);
+                                        k += c2.len_utf8();
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                fields.push(field);
+                                j = k;
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                    parts.push(WordPart::Expand(VarRef {
+                        name,
+                        fields,
+                        is_status: false,
+                    }));
+                    i = j;
+                    continue;
+                }
+            }
+            lit.push('$');
+            i += 1;
+            continue;
+        }
+        lit.push(c);
+        i += c.len_utf8();
+    }
+    flush(&mut lit, &mut parts);
+    if parts.is_empty() {
+        parts.push(WordPart::Lit {
+            text: String::new(),
+            quoted: true,
+        });
+    }
+    let _ = bytes;
+    Ok(parts)
+}
+
+fn parse_interp_command_line(inner: &str, span: Span) -> Result<CommandLine, ParseError> {
+    match parse_command_line_fragment(inner) {
+        Ok(line) => Ok(line),
+        Err(errs) => {
+            let msg = errs
+                .first()
+                .map(|e| e.message.clone())
+                .unwrap_or_else(|| "命令替换解析失败".into());
+            Err(ParseError::new(
+                format!("双引号内的命令替换无效：{}", msg),
+                span,
+            ))
+        }
+    }
+}
+
+fn find_matching_paren(s: &str, start: usize) -> Option<usize> {
+    // start points just after "$("; depth starts at 1.
+    let mut depth = 1usize;
+    let mut i = start;
+    while i < s.len() {
+        let c = s[i..].chars().next()?;
+        match c {
+            '\\' => {
+                i += 1;
+                if i < s.len() {
+                    let n = s[i..].chars().next()?;
+                    i += n.len_utf8();
+                }
+            }
+            '\'' => {
+                i += 1;
+                while i < s.len() {
+                    let n = s[i..].chars().next()?;
+                    i += n.len_utf8();
+                    if n == '\'' {
+                        break;
+                    }
+                }
+            }
+            '"' => {
+                i += 1;
+                while i < s.len() {
+                    let n = s[i..].chars().next()?;
+                    if n == '\\' {
+                        i += 1;
+                        if i < s.len() {
+                            let m = s[i..].chars().next()?;
+                            i += m.len_utf8();
+                        }
+                        continue;
+                    }
+                    i += n.len_utf8();
+                    if n == '"' {
+                        break;
+                    }
+                }
+            }
+            '(' => {
+                depth += 1;
+                i += 1;
+            }
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            _ => i += c.len_utf8(),
+        }
+    }
+    None
+}
+
+fn decode_lang_string(raw: &str) -> String {
+    let mut out = String::new();
+    let mut it = raw.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some('"') => out.push('"'),
+            Some('\'') => out.push('\''),
+            Some('0') => out.push('\0'),
+            Some('\n') => {}
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+fn is_ident_start_char(c: char) -> bool {
+    c == '_' || c.is_alphabetic()
+}
+
+fn is_ident_continue_char(c: char) -> bool {
+    c == '_' || c.is_alphanumeric()
+}
+
+fn is_identifier_like(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if is_ident_start_char(c) => {}
+        _ => return false,
+    }
+    chars.all(is_ident_continue_char)
+}
+
+/// Names that are always interpreted as shell builtins / external commands, so
+/// a declaration using one as its name would shadow the original command.
+/// Mirrors the resolver's builtin and shell-builtin lists.
+fn is_shell_command_name(s: &str) -> bool {
+    matches!(
+        s,
+        "cd" | "pwd"
+            | "echo"
+            | "read"
+            | "export"
+            | "unset"
+            | "exit"
+            | "command"
+            | "shell"
+            | "true"
+            | "false"
+            | "null"
+            | "set"
+            | "umask"
+            | "alias"
+            | "unalias"
+            | "source"
+            | "."
+            | "jobs"
+            | "bg"
+            | "fg"
+            | "trap"
+            | "ulimit"
+            | "shift"
+            | "wait"
+            | "hash"
+            | "type"
+            | "readonly"
+            | "local"
+            | "declare"
+            | "typeset"
+    )
+}
+
+fn expr_unwrap_member(expr: Expr) -> Option<(Expr, String, Span)> {
+    match expr {
+        Expr::Member(base, field, sp) => Some((*base, field, sp)),
+        _ => None,
+    }
+}
+
+fn varref_to_expr(v: VarRef, span: Span) -> Expr {
+    let mut e = Expr::Var(v.name, span);
+    for f in v.fields {
+        e = Expr::Member(Box::new(e), f, span);
+    }
+    e
+}
+
+fn pipe_into_span(mut pipe: Pipeline, span: Span) -> Pipeline {
+    pipe.span = span;
+    pipe
+}
+
+fn stmt_span(stmt: &Stmt) -> Span {
+    match stmt {
+        Stmt::Let { span, .. }
+        | Stmt::Const { span, .. }
+        | Stmt::Set { span, .. }
+        | Stmt::If { span, .. }
+        | Stmt::For { span, .. }
+        | Stmt::While { span, .. }
+        | Stmt::Match { span, .. }
+        | Stmt::Try { span, .. }
+        | Stmt::Throw { span, .. }
+        | Stmt::Return { span, .. }
+        | Stmt::Break { span }
+        | Stmt::Continue { span }
+        | Stmt::Module { span, .. }
+        | Stmt::Import { span, .. }
+        | Stmt::Expr { span, .. }
+        | Stmt::Command { span, .. } => *span,
+        Stmt::Function(f) => f.span,
+        Stmt::Class(c) => c.span,
+        Stmt::Interface(d) => d.span,
+        Stmt::Enum(d) => d.span,
+        Stmt::TypeAlias(d) => d.span,
+    }
+}
+
+// silence unused warning for helper kept for future diagnostics
+#[allow(dead_code)]
+fn _unused_parse_fragment(p: &Parser, s: &str, sp: Span) -> Result<CommandLine, ParseError> {
+    p.parse_fragment_line(s, sp)
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,4 @@
+function main {
+    let b true
+    echo (b and 1)
+}

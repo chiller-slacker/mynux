@@ -1,0 +1,9 @@
+function build {
+    let l collections.list 1
+    return l
+}
+function main {
+    let x build
+    collections.push $x $x
+    echo (x == x)
+}

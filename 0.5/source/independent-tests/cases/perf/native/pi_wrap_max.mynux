@@ -1,0 +1,4 @@
+function main {
+    let max 9223372036854775807
+    echo "wrap:" (max + 1)
+}

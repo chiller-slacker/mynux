@@ -1,0 +1,7 @@
+function main {
+    echo "and:" (true and false) "or:" (false or true) "not:" (not true)
+    echo "andtrue:" (true and true) "notfalse:" (not false)
+    let x 5
+    echo "cmp-x:" (x > 2) (x <= 5) (x == 5) (x != 6)
+    echo "chain:" ((x > 1) and (x < 10))
+}

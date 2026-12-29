@@ -1,0 +1,1 @@
+touch m_g1a m_g1b m_g1c 1; printf '<%s>\n' [ab] [!a] ?

@@ -1,0 +1,3 @@
+X=hello; echo $X
+X=foo; echo pre${X}post
+Y='a b'; printf '<%s>\n' $Y "$Y" pre$Y.post

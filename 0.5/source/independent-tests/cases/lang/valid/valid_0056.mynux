@@ -1,0 +1,13 @@
+function makeAdder base:Int {
+    function inner n:Int returns:Int {
+        return base + n
+    }
+    return inner
+}
+
+function main {
+    let add makeAdder 14
+    echo "add:" (add 9)
+    let add2 makeAdder (14 * 2)
+    echo "add2:" (add2 9)
+}

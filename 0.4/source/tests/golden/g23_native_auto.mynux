@@ -1,0 +1,15 @@
+import std.fs
+import std.collections
+
+function main {
+    let cwd fs.cwd
+    echo (cwd == (fs.cwd))
+    let xs collections.list
+    xs.push 1
+    xs.push 2
+    echo $xs
+    let m collections.map
+    m.set "a" 7
+    echo (m.get "a")
+    echo (collections.len $xs)
+}

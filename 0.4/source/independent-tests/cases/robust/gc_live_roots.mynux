@@ -1,0 +1,10 @@
+function main {
+    let l collections.list 0
+    let i 0
+    while i < 20000 {
+        collections.push $l i
+        set i i + 1
+    }
+    echo "len:" (l.len)
+    echo "first:" (l.first) "last:" (l.last)
+}

@@ -1,0 +1,1 @@
+echo hi > m_redir_a; printf 'a='; cat m_redir_a; echo ho >> m_redir_a; printf 'b='; cat m_redir_a

@@ -1,0 +1,5 @@
+function main {
+    for ch in "abc" {
+        echo $ch
+    }
+}

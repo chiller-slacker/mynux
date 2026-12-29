@@ -1,0 +1,5 @@
+[package]
+name = "mynux-resolver"
+version.workspace = true
+edition.workspace = true
+

@@ -1,0 +1,5 @@
+function main {
+    let xs [1, 2, 3]
+    echo "items:" xs
+    return 0
+}

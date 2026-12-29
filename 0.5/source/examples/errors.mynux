@@ -1,0 +1,21 @@
+module app.errors
+
+import std.fs
+
+pub function read_config path:Text returns:Text {
+    try {
+        let text capture cat $path
+        return text
+    } catch error {
+        throw "cannot read config: " + error.message
+    }
+}
+
+function main {
+    try {
+        let text read_config "no_such_config_file.toml"
+        echo $text
+    } catch error {
+        echo "caught:" $error.message
+    }
+}

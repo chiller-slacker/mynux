@@ -1,0 +1,7 @@
+function mul a:Int b:Int returns:Int {
+    return a * b + a - b
+}
+
+function main {
+    echo "r:" (mul 6 7)
+}

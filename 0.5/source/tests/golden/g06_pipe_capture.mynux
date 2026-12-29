@@ -1,0 +1,21 @@
+function main {
+    mkdir -p tests/.tmp_gold_pipe
+    printf "alpha\nbeta\n" > tests/.tmp_gold_pipe/a.txt
+    printf "beta\ngamma\n" > tests/.tmp_gold_pipe/b.txt
+    cat tests/.tmp_gold_pipe/a.txt tests/.tmp_gold_pipe/b.txt | grep "beta" | wc -l
+    let out capture cat tests/.tmp_gold_pipe/a.txt | grep "a"
+    echo "cap:" $out
+    let r run cat tests/.tmp_gold_pipe/missing
+    echo "run:" $r.code
+    let errlines r.stderr.lines
+    echo "stderr-lines:" (collections.len $errlines)
+    let ok run sh -c "exit 0"
+    echo "ok:" $ok.code
+    try {
+        let bad capture cat tests/.tmp_gold_pipe/missing
+        echo $bad
+    } catch e {
+        echo "caught-code:" $e.code
+    }
+    rm -rf tests/.tmp_gold_pipe
+}

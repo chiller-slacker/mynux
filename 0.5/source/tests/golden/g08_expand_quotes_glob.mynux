@@ -1,0 +1,18 @@
+function main {
+    mkdir -p tests/.tmp_gold_glob
+    printf "x\n" > tests/.tmp_gold_glob/a.rs
+    printf "x\n" > tests/.tmp_gold_glob/b.rs
+    printf "x\n" > tests/.tmp_gold_glob/c.txt
+    echo tests/.tmp_gold_glob/*.rs
+    echo "tests/.tmp_gold_glob/*.rs"
+    let name "Mynux"
+    let n 3
+    echo "name=$name n=$n status=$?"
+    echo "spaces: a b" "single: 'q'"
+    echo $(printf "sub-%s" "ok")
+    echo "nested:$(printf "%s" "yes")"
+    echo "$(printf "a"; printf "b")"
+    let envv "val"
+    FOO=$envv env | grep "^FOO="
+    rm -rf tests/.tmp_gold_glob
+}

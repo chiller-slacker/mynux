@@ -1,0 +1,7 @@
+function main {
+    let j json.parse "{\"name\":\"Mynux\",\"tags\":[\"linux\",\"command\"],\"n\":2.5}"
+    echo "name:" $j.name "tag:" (collections.get $j.tags 0)
+    echo "json:" (json.stringify $j)
+    let m collections.map "a" 1 "b" 2
+    echo "map-json:" (json.stringify $m)
+}

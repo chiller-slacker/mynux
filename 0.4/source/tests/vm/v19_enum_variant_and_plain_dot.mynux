@@ -1,0 +1,12 @@
+enum Color { Red Green Blue }
+
+function main {
+    echo Color.Red
+    echo foo.bar
+    try {
+        let bad Color.Missing
+        echo "no-throw"
+    } catch e {
+        echo "unknown-variant"
+    }
+}

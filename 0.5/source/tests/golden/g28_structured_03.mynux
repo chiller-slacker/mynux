@@ -1,0 +1,55 @@
+import std.collections
+
+type Age Int
+
+interface Named {
+    method name returns:Text
+}
+
+interface Speaker extends Named {
+    method speak words:Text returns:Text
+}
+
+class Animal {
+    field name Text
+
+    constructor name:Text {
+        set self.name name
+    }
+
+    method name returns:Text {
+        return self.name
+    }
+}
+
+class Dog extends Animal implements Speaker {
+    method speak words:Text returns:Text {
+        return words + "!"
+    }
+}
+
+enum Color { Red Green Blue }
+
+function describe animal:Animal returns:Text {
+    return animal.name
+}
+
+function main {
+    let age:Age 7
+    let dog Dog "豆豆"
+    echo "age:" $age
+    echo "name:" (dog.name)
+    echo "speak:" (dog.speak "你好")
+    echo "base:" (describe $dog)
+
+    let color Color.Red
+    echo "enum:" $color (color == Color.Red) (color == Color.Green)
+    match color {
+        case Color.Red { echo "match:red" }
+        default { echo "match:other" }
+    }
+
+    let mapping collections.map "b" 2 "a" 1
+    for key in mapping { echo "key:" $key }
+    for ch in "A中🙂" { echo "char:" $ch }
+}

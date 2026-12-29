@@ -1,0 +1,37 @@
+function main {
+    let x 1
+    if true {
+        let x 2
+        echo "inner:" $x
+    }
+    echo "outer:" $x
+
+    try {
+        let a 1 + "2"
+        echo $a
+    } catch e {
+        echo "type-error:" $e.code
+    }
+    try {
+        let b 10 / 0
+        echo $b
+    } catch e {
+        echo "div-error"
+    }
+    const C 5
+    try {
+        set C 6
+    } catch e {
+        echo "const-error"
+    }
+    let flag false
+    if not flag and true {
+        echo "bool-ok"
+    }
+    echo "cmp:" (3 < 5 and 5 <= 5)
+    try {
+        set status 1
+    } catch e {
+        echo "status-readonly"
+    }
+}

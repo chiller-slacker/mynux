@@ -1,0 +1,15 @@
+enum Color { Red Green Blue }
+
+function tag c:Color returns:Text {
+    match c {
+        case Color.Red { return "r" }
+        case Color.Green { return "g" }
+        default { return "b" }
+    }
+}
+
+function main {
+    let c Color.Green
+    echo "enum:" $c "same:" (c == Color.Green) "diff:" (c == Color.Red)
+    echo "tag:" (tag $c)
+}

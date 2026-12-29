@@ -1,0 +1,47 @@
+function typed n:Int returns:Int {
+    return n
+}
+
+function bad_return returns:Int {
+    return "x"
+}
+
+class Half {
+    field x Int
+    field y Int
+    constructor x:Int {
+        set self.x x
+    }
+}
+
+function main {
+    let empty null
+    echo "n1:" (empty == null)
+    let x 5
+    echo "n2:" (x != null)
+    echo "n3:" (x == null)
+    try {
+        let v typed "bad"
+        echo $v
+    } catch e {
+        echo "param-type"
+    }
+    try {
+        let v bad_return
+        echo $v
+    } catch e {
+        echo "return-type"
+    }
+    try {
+        let h Half 1
+        echo $h.x
+    } catch e {
+        echo "uninitialized"
+    }
+    let r command false
+    echo "command-status:" $?
+    let ok true
+    if ok {
+        echo "ok-bool"
+    }
+}

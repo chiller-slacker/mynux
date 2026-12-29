@@ -1,0 +1,15 @@
+function main {
+    let nums collections.list 4 11 13 8 2 8
+    let total 0
+    for x in nums {
+        set total total + x
+    }
+    echo "len:" (nums.len) "sum:" $total
+    echo "first:" (nums.first) "last:" (nums.last)
+    echo "contains:" (nums.contains 25) "get:" (nums.get 1)
+    let dup collections.list "b" "a" "b" "c"
+    echo "unique:" (collections.unique $dup)
+    collections.push $nums 25
+    echo "after-push:" $nums
+    echo "pop:" (collections.pop $nums)
+}

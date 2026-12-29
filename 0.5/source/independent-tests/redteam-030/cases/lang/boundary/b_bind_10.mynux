@@ -1,0 +1,4 @@
+function main {
+    const p 9
+    echo $p
+}

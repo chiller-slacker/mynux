@@ -1,0 +1,5 @@
+function main {
+    let s "a"
+    let n 3
+    echo (s + n)
+}

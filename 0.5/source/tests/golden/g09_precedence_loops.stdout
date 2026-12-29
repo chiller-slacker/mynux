@@ -1,0 +1,10 @@
+arith: 9
+mod: 2
+float: 4.0
+neg: 2
+prec: true
+short: false
+inline: 7
+unique: ["b", "a", "c"]
+for-sum: 4
+while-total: 3

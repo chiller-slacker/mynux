@@ -1,0 +1,8 @@
+function main {
+    shell "printf '%s\n' shell-ok && printf '%s\n' nested"
+    command echo external-echo
+    command set -e
+    echo "after-command-set"
+    command false || echo fallback-ok
+    shell "echo $((1 + 2))"
+}

@@ -1,0 +1,16 @@
+function add n:Int m:Int returns:Int {
+    return n + m
+}
+
+function gcd a:Int b:Int returns:Int {
+    if b == 0 {
+        return a
+    }
+    let r a % b
+    return gcd b r
+}
+
+function main {
+    echo "add:" (add 3 4)
+    echo "gcd:" (gcd 48 18)
+}

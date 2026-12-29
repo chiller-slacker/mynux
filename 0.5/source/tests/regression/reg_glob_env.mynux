@@ -1,0 +1,4 @@
+touch a.rs b.rs c.txt
+printf '%s\n' *.rs
+printf '%s\n' "*.rs"
+FOO=bar env | grep '^FOO='

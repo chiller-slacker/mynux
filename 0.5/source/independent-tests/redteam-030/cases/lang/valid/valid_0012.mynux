@@ -1,0 +1,7 @@
+function main {
+    let x 5 * 6
+    let flag 5 > 6
+    let rem 5 % 6
+    echo "v:" $x "cmp:" $flag "mod:" $rem
+    echo "bool:" (true and false or true) "not:" (not false)
+}

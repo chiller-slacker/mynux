@@ -1,0 +1,10 @@
+function rec n:Int returns:Int {
+    return (rec (n + 1))
+}
+function main {
+    try {
+        rec 0
+    } catch e {
+        echo "unbounded-depth"
+    }
+}

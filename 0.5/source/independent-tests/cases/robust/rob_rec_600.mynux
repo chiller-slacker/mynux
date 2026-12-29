@@ -1,0 +1,7 @@
+function deep n:Int returns:Int {
+    if n == 0 { return 0 }
+    return (deep (n - 1)) + 1
+}
+function main {
+    try { echo (deep 600) } catch e { echo "depth-caught" }
+}

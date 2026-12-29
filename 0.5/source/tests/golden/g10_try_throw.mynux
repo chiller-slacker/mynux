@@ -1,0 +1,34 @@
+function main {
+    try {
+        throw "boom"
+    } catch e {
+        echo "caught:" $e.message "code:" $e.code
+    }
+    try {
+        throw "outer"
+    } catch e {
+        try {
+            throw "inner"
+        } catch e2 {
+            echo "inner:" $e2.message
+        }
+        echo "outer:" $e.message
+    }
+    try {
+        let x 1 + true
+    } catch e {
+        echo "type:" $e.code
+    }
+    try {
+        let ok false
+        if ok {
+            echo "no"
+        } else {
+            throw "branch"
+        }
+    } catch e {
+        echo "branch:" $e.message
+    }
+    echo "after"
+    return 3
+}

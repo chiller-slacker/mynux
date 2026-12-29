@@ -1,0 +1,25 @@
+import std.collections
+function risky n:Int returns:Int {
+    if n < 0 {
+        throw "negative"
+    }
+    return n * 2
+}
+function main {
+    let buf collections.list
+    try {
+        let v risky 5
+        collections.push $buf $v
+        echo "ok:" (risky 5)
+    } catch e {
+        echo "caught:" $e.message
+        collections.push $buf "recovered"
+    }
+    try {
+        let w risky -3
+        echo $w
+    } catch e {
+        echo "caught2:" $e.message
+    }
+    echo "buf:" $buf
+}

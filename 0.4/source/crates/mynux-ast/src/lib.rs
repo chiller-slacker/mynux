@@ -1,0 +1,381 @@
+//! Mynux 0.3 AST definitions.
+//!
+//! The AST is deliberately runtime-independent: no handles, environments or
+//! process objects are stored here.  Every node carries a byte/line/column
+//! span so parser and runtime diagnostics can point back at source.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+    pub line: u32,
+    pub col: u32,
+}
+
+impl Span {
+    pub fn new(start: usize, end: usize, line: u32, col: u32) -> Self {
+        Self {
+            start,
+            end,
+            line,
+            col,
+        }
+    }
+
+    pub fn merge(a: Span, b: Span) -> Span {
+        if a.end == 0 && a.line == 0 {
+            return b;
+        }
+        if b.end == 0 && b.line == 0 {
+            return a;
+        }
+        let (line, col) = if a.start <= b.start {
+            (a.line, a.col)
+        } else {
+            (b.line, b.col)
+        };
+        Span {
+            start: a.start.min(b.start),
+            end: a.end.max(b.end),
+            line,
+            col,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Program {
+    pub items: Vec<Stmt>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct FunctionDef {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub returns: Option<String>,
+    pub body: Block,
+    pub is_pub: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Param {
+    pub name: String,
+    pub ty: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct FieldDef {
+    pub name: String,
+    pub ty: String,
+    pub is_pub: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConstructorDef {
+    pub params: Vec<Param>,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClassDef {
+    pub name: String,
+    pub extends: Option<String>,
+    pub implements: Vec<String>,
+    pub fields: Vec<FieldDef>,
+    pub methods: Vec<FunctionDef>,
+    pub constructor: Option<ConstructorDef>,
+    pub is_pub: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct InterfaceDef {
+    pub name: String,
+    pub extends: Vec<String>,
+    pub methods: Vec<FunctionDef>,
+    pub is_pub: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct EnumDef {
+    pub name: String,
+    pub variants: Vec<String>,
+    pub is_pub: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeAliasDef {
+    pub name: String,
+    pub target: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum AssignTarget {
+    Var(String, Span),
+    Member(Box<Expr>, String, Span),
+}
+
+#[derive(Clone, Debug)]
+pub enum ValueSource {
+    Expr(Expr),
+    Command(Pipeline),
+}
+
+#[derive(Clone, Debug)]
+pub struct MatchCase {
+    pub pattern: Expr,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum Stmt {
+    Let {
+        name: String,
+        ty: Option<String>,
+        value: ValueSource,
+        is_pub: bool,
+        span: Span,
+    },
+    Const {
+        name: String,
+        ty: Option<String>,
+        value: Expr,
+        is_pub: bool,
+        span: Span,
+    },
+    Set {
+        target: AssignTarget,
+        value: Expr,
+        span: Span,
+    },
+    Function(FunctionDef),
+    Class(ClassDef),
+    Interface(InterfaceDef),
+    Enum(EnumDef),
+    TypeAlias(TypeAliasDef),
+    If {
+        cond: Expr,
+        then_block: Block,
+        else_block: Option<Block>,
+        span: Span,
+    },
+    For {
+        var: String,
+        iter: Expr,
+        body: Block,
+        span: Span,
+    },
+    While {
+        cond: Expr,
+        body: Block,
+        span: Span,
+    },
+    Match {
+        subject: Expr,
+        cases: Vec<MatchCase>,
+        default: Option<Block>,
+        span: Span,
+    },
+    Try {
+        body: Block,
+        catch_var: String,
+        catch_block: Block,
+        span: Span,
+    },
+    Throw {
+        value: Expr,
+        span: Span,
+    },
+    Return {
+        value: Option<Expr>,
+        span: Span,
+    },
+    Break {
+        span: Span,
+    },
+    Continue {
+        span: Span,
+    },
+    Module {
+        name: String,
+        span: Span,
+    },
+    Import {
+        name: String,
+        span: Span,
+    },
+    Expr {
+        expr: Expr,
+        span: Span,
+    },
+    Command {
+        line: CommandLine,
+        span: Span,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainOp {
+    First,
+    Always,
+    And,
+    Or,
+}
+
+#[derive(Clone, Debug)]
+pub struct CommandLine {
+    pub items: Vec<ChainItem>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct ChainItem {
+    pub op: ChainOp,
+    pub background: bool,
+    pub pipeline: Pipeline,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureMode {
+    None,
+    Capture,
+    Run,
+}
+
+#[derive(Clone, Debug)]
+pub struct Pipeline {
+    pub mode: CaptureMode,
+    pub stages: Vec<CommandStage>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct CommandStage {
+    pub name: String,
+    pub args: Vec<Arg>,
+    pub redirects: Vec<Redirect>,
+    pub env_prefix: Vec<EnvAssign>,
+    pub force_external: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct EnvAssign {
+    pub name: String,
+    pub value: Arg,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum Redirect {
+    Out(Arg, Span),
+    Append(Arg, Span),
+    In(Arg, Span),
+    Err(Arg, Span),
+    ErrAppend(Arg, Span),
+    ErrToOut(Span),
+}
+
+#[derive(Clone, Debug)]
+pub enum Arg {
+    Word(Word),
+    Expr(Expr),
+    Spread(Expr),
+}
+
+#[derive(Clone, Debug)]
+pub struct Word {
+    pub parts: Vec<WordPart>,
+    pub literal: Option<String>,
+    pub bare_ident: Option<String>,
+    pub quoted_any: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum WordPart {
+    Lit { text: String, quoted: bool },
+    Expand(VarRef),
+    CmdSubst(Box<CommandLine>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VarRef {
+    pub name: String,
+    pub fields: Vec<String>,
+    pub is_status: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Literal {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Pos,
+    Not,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    And,
+    Or,
+}
+
+#[derive(Clone, Debug)]
+pub enum Expr {
+    Literal(Literal, Span),
+    Var(String, Span),
+    Member(Box<Expr>, String, Span),
+    Unary(UnaryOp, Box<Expr>, Span),
+    Binary(Box<Expr>, BinOp, Box<Expr>, Span),
+    CommandSubst(Box<CommandLine>, Span),
+    CommandExpr(Box<Pipeline>, Span),
+    InlineCommand(Box<Pipeline>, Span),
+}
+
+impl Expr {
+    pub fn span(&self) -> Span {
+        match self {
+            Expr::Literal(_, s)
+            | Expr::Var(_, s)
+            | Expr::Member(_, _, s)
+            | Expr::Unary(_, _, s)
+            | Expr::Binary(_, _, _, s)
+            | Expr::CommandSubst(_, s)
+            | Expr::CommandExpr(_, s)
+            | Expr::InlineCommand(_, s) => *s,
+        }
+    }
+}

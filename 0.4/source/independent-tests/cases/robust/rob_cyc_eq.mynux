@@ -1,0 +1,9 @@
+function main {
+    let a collections.list 1
+    collections.push $a $a
+    let c collections.list 1
+    collections.push $c $c
+    let d collections.list 2
+    collections.push $d $d
+    echo "iso:" (a == c) "diff:" (a == d)
+}

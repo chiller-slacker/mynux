@@ -1,0 +1,8 @@
+function lt a:Int b:Int returns:Bool {
+    return a < b
+}
+
+function main {
+    echo (lt 3 8)
+    echo (lt 9 2)
+}

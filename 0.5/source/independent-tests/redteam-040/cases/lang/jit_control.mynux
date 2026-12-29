@@ -1,0 +1,21 @@
+function main {
+    let i 0
+    let even 0
+    let odd 0
+    while i < 10 {
+        set i i + 1
+        if i % 2 == 0 {
+            if i == 6 { continue }
+            set even even + i
+        } else {
+            set odd odd + i
+        }
+    }
+    echo "even:" $even "odd:" $odd
+    let total 0
+    for x in (collections.list 1 2 3 4 5) {
+        if x == 3 { break }
+        set total total + x
+    }
+    echo "for-total:" $total
+}

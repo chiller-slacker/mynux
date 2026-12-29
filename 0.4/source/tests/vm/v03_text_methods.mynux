@@ -1,0 +1,23 @@
+function main {
+    let s "  Hello World  "
+    let trimmed s.trim
+    echo "lower:" (trimmed.lower)
+    echo "upper:" (trimmed.upper)
+    echo "len:" (trimmed.len)
+
+    let parts trimmed.split " "
+    echo "split:" $parts
+
+    echo "replace:" (trimmed.replace "World" "Mynux")
+    echo "contains:" (trimmed.contains "Hello")
+
+    let lines "alpha\nbeta\ngamma"
+    echo "lines:" (lines.lines)
+
+    echo "free-trim:" (text.trim "  x  ")
+    echo "free-lower:" (text.lower "ABC")
+    echo "free-upper:" (text.upper "abc")
+    echo "free-len:" (text.len "hello")
+    echo "free-contains:" (text.contains "hello world" "world")
+    echo "free-replace:" (text.replace "a-b-c" "-" "/")
+}

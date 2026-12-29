@@ -1,0 +1,12 @@
+function add a:Int b:Int returns:Int {
+    return a + b
+}
+
+function main {
+    let count 3
+    # 指南 4.2 的写法：带类型参数的裸标识符会回退到当前作用域变量（详见移交说明的规范冲突记录）
+    let total add count 4
+    echo "total:" $total
+    let named add $count 10
+    echo "named:" $named
+}

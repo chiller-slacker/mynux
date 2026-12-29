@@ -1,0 +1,5 @@
+function main {
+    let s "a,b,,c"
+    let parts s.split ","
+    echo (parts.len)
+}

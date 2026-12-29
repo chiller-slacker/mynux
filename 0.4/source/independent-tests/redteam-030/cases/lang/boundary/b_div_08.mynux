@@ -1,0 +1,8 @@
+function main {
+    try {
+        let x 7 / (3 - 3)
+        echo $x
+    } catch e {
+        echo "caught"
+    }
+}

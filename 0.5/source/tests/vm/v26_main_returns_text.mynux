@@ -1,0 +1,4 @@
+function main returns:Text {
+    echo "main-returns-text"
+    return "not-a-status"
+}

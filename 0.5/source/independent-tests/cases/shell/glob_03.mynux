@@ -1,0 +1,1 @@
+printf '%s\n' no_such_pattern_xyz*.rs

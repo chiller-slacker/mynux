@@ -1,0 +1,19 @@
+function main {
+    let count 0
+
+    while count < 3 {
+        echo "count:" $count
+        set count count + 1
+    }
+
+    if count == 3 {
+        echo "done"
+    } else {
+        echo "not yet"
+    }
+
+    match count {
+        case 3 { echo "three" }
+        default { echo "other" }
+    }
+}

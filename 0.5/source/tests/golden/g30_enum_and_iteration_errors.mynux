@@ -1,0 +1,8 @@
+enum Color { Red Green }
+type ColorAlias Color
+function main {
+    let c:ColorAlias Color.Green
+    echo "alias:" $c
+    try { let bad Color.Blue } catch e { echo "unknown-variant" }
+    for value in 42 { echo "unreachable" }
+}
