@@ -30,7 +30,7 @@ function main {
 ```text
 README.md                                本说明（CC BY 4.0）
 使用说明.txt                              口语版使用说明（CC BY 4.0）
-LICENSE                                  GNU General Public License v3.0（GPL-3.0）全文
+LICENSE                                  Apache License 2.0（Apache-2.0）全文
 LICENSE-DOCS                             文档许可说明：CC BY 4.0（含法律文本全文）
 docs/Mynux语言用户与AI使用指南.md          全仓库唯一一份文档（0.6.0 配套版，Markdown，CC BY 4.0）
 docs/Mynux语言用户与AI使用指南.docx        同一份指南的 Word 版（CC BY 4.0）
@@ -128,7 +128,7 @@ Windows 用 `.\build-windows.ps1`，Linux 用 `sh ./build-linux.sh`。源码目�
 
 ## 许可
 
-- **软件、源码与发布包：GNU General Public License v3.0（GPL-3.0）**。适用于 0.3.0、0.4.0、0.5.0、0.6.0 及以后所有版本的源码、解释器、编译器、运行时、标准库、命令行工具、安装脚本、发布包与可执行文件；完整条款见根目录 [LICENSE](LICENSE)（GPL-3.0 全文）。本仓库各版本的源码与发布包即为对应的源代码与二进制。
+- **软件、源码与发布包：Apache License 2.0（Apache-2.0）**。适用于 0.3.0、0.4.0、0.5.0、0.6.0 及以后所有版本的源码、解释器、编译器、运行时、标准库、命令行工具、安装脚本、发布包与可执行文件；完整条款见根目录 [LICENSE](LICENSE)（Apache-2.0 全文）。本仓库各版本的源码与发布包即为对应的源代码与二进制。第三方组件（如 Windows 包 `bin/posix` 下的 BusyBox）仍按其各自许可授权，相关许可声明文件原样保留。
 - **文档与文字内容：Creative Commons Attribution 4.0 International（CC BY 4.0）**。适用于《Mynux 语言用户与 AI 使用指南》（md / docx）、本 README、`使用说明.txt` 与 `LICENSE-DOCS`。你可以自由共享、演绎，包括商业用途，惟须署名（作者：chiller-slacker，项目：Mynux）、提供许可链接并注明是否修改。详见 [LICENSE-DOCS](LICENSE-DOCS)。
 
-> 四个版本统一适用 GPL-3.0 + CC BY 4.0；此前版本 Release 说明中的旧许可表述以本仓库 LICENSE 与 LICENSE-DOCS 为准。
+> 四个版本统一适用 Apache-2.0（软件/源码/发布包）+ CC BY 4.0（文档）；第三方组件按其各自许可授权，声明文件保留。
