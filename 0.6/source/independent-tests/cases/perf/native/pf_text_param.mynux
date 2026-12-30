@@ -1,0 +1,7 @@
+function greet name:Text returns:Text {
+    return name
+}
+
+function main {
+    echo (greet "hi")
+}

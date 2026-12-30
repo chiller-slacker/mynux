@@ -1,0 +1,7 @@
+function main {
+    let x (7 + 5) * 3 - 4
+    let neg -12
+    echo "x:" $x "neg:" $neg "mod:" (17 % 5) "div:" (17 / 5)
+    echo "cmp:" (3 < 4) (4 >= 4) (5 == 5) (6 != 7)
+    echo "neg-div:" (-7 / 2) "neg-mod:" (-7 % 2)
+}

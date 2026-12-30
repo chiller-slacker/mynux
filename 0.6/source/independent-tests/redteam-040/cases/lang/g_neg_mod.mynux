@@ -1,0 +1,3 @@
+function main {
+    echo "negdiv:" (-7 / 2) "negmod:" (-7 % 2) "posmod:" (7 % 2)
+}

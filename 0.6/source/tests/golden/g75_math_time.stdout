@@ -1,0 +1,14 @@
+pow-int: 1024
+pow-zero: 1
+pow-float: 3.0
+pow-mixed: 8.0
+round-half-up: 3
+round-half-down: -3
+round-int: 7
+to_float: 7.0
+to_int: 3
+to_int-neg: -3
+fmt: 2020-02-29 12:34:56
+fmt-ms: 789
+fmt-epoch: 1970-01-01
+fmt-pct: %

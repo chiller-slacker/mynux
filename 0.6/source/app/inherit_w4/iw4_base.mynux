@@ -1,0 +1,20 @@
+module app.inherit_w4.iw4_base
+
+pub class Base {
+    field n Int
+    field tag Text
+
+    constructor n:Int tag:Text {
+        set self.n n
+        set self.tag tag
+    }
+
+    method describe returns:Text {
+        return "base:" + self.tag
+    }
+
+    method bump n:Int returns:Int {
+        set self.n (self.n + n)
+        return self.n
+    }
+}

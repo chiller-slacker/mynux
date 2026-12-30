@@ -1,0 +1,8 @@
+[package]
+name = "mynux-std"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+regex = "1"
+mynux-crawl = { workspace = true }

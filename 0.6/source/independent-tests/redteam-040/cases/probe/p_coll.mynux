@@ -1,0 +1,18 @@
+function makeAdder base:Int {
+    function inner n:Int returns:Int {
+        return base + n
+    }
+    return inner
+}
+
+function main {
+    let nums collections.list 1 2 3 4 5
+    let total 0
+    for x in nums {
+        set total total + x
+    }
+    let m collections.map "k" $total
+    echo "sum:" $total "map:" $m
+    let add makeAdder 10
+    echo "closure:" (add 7)
+}

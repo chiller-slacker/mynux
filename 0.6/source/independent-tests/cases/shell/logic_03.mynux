@@ -1,0 +1,1 @@
+command false; printf 'code:%s\n' $?; command true || printf '%s\n' fallback

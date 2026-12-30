@@ -1,0 +1,16 @@
+import std.collections
+
+function main {
+    try {
+        let n (collections.len null)
+        echo "no-error" $n
+    } catch e {
+        echo "len-null-rejected"
+    }
+    try {
+        let b (collections.sort (collections.list true false))
+        echo "sorted" $b
+    } catch e {
+        echo "sort-bool-rejected"
+    }
+}

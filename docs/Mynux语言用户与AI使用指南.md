@@ -1,10 +1,10 @@
 # Mynux 语言用户与 AI 使用指南
 
-**配套版本：Mynux 0.5.0（正文 1–16 章示例兼容 0.4.0 稳定回退线；0.5.0 新增能力见第 17 章）**
+**配套版本：Mynux 0.6.0（正文 1–16 章以 0.4.0 稳定回退线的基础语法为主；0.5.0 与 0.6.0 新增能力见第 17 章、第 18 章；当前验证状态见第 18.0 节）**
 **主要读者：没有编程基础，准备从安装开始，按章节顺序动手学会 Mynux 的人**
 **学习主线：环境 → 语法 → 控制流 → 数据结构 → 函数与模块 → 错误与调试 → 面向对象 → 标准库 → 测试与工程化 → 进阶**
 
-本教程的每个完整示例都用当前 0.4.0 程序实跑核对过，预期输出与程序一一对应。正文中的代码片段只说明局部写法，不能脱离完整程序直接运行。
+0.6.0 已定版。本文示例以 0.6.0 的语法与契约编写，关键示例与回归集已在 Windows/Kali 验证；正文中的代码片段只说明局部写法，完整可运行示例见随包 `examples/` 与 `tests/`。版本状态与最终验证证据见 18.0。
 
 ## 1. 认识 Mynux 与学习路线
 
@@ -36,11 +36,11 @@ ls -la | grep ".rs" | wc -l
 
 每章末尾有练习，先独立完成，再对照附录 A。教程默认在 Windows 上操作；Linux 命令在对应小节给出。两条平台上的语言行为一致，差别只在启动命令和随附命令集。
 
-### 1.3 版本与已验证范围
+### 1.3 版本与验证状态
 
-本教程对应 Mynux **0.4.0 稳定回退线**（工程 `D:\engineering\Mynux-0.4-stable`）。固定集成测试在 Windows、Ubuntu 22.04、Kali Rolling 三套环境上的结果都是 **101 通过、0 失败、0 跳过**。教程不声称 ARM、Alpine/musl 等其他架构或环境已经支持；在这些环境上需要从源码构建后再验证。
+本教程面向 Mynux **0.6.0 正式版**。固定集结果、审计问题处置与后端边界集中列在第 18.0 节；源码、双端验收、发布包和安装闭环均已完成。教程不声称 ARM、Alpine/musl 等其他架构或环境已经支持。
 
-0.5.0 发布版（工程 `D:\engineering\Mynux-0.5`）：已在 Windows 与 Kali Linux 完成固定集成测试 **150/0/0**（0.4 的 101 项全部保留）与 Rust workspace 全量测试 0 失败。第 1–16 章的正文教程语法在 0.5.0 中依然全部兼容可用；0.5.0 新增特性（泛型、`async/await`、关联值枚举、`super`、独立 AOT、爬虫、包管理与工具）的能力与后端边界集中说明在第 17 章。
+正文第 1–16 章主要讲基础语法。0.5.0 新增特性见第 17 章；**0.6 的行为变更与当前验证状态见第 18 章，从 0.5 升级时应阅读**。
 
 ### 1.4 先记住的执行后端
 
@@ -52,7 +52,7 @@ ls -la | grep ".rs" | wc -l
 
 ### 2.1 Windows：图形安装向导
 
-Windows 发布包提供图形安装向导 `Mynux-Setup-0.4.0.exe`。双击运行后，按向导步骤操作：
+0.6 Windows 安装器文件名为 `Mynux-Setup-0.6.0.exe`。双击并按向导步骤操作：
 
 1. **安装范围**：向导可选“当前用户”或“所有用户”。默认当前用户，不需要管理员权限；切换到所有用户时才会触发 UAC 提权。
 2. **安装位置**：默认装到系统程序目录下的 `Mynux`，向导中可以改。
@@ -64,35 +64,35 @@ Windows 发布包提供图形安装向导 `Mynux-Setup-0.4.0.exe`。双击运行
 
 ### 2.2 Linux：一键安装与卸载（.run / .deb / tar 包）
 
-Linux 提供一键自解压安装包 `Mynux-Setup-0.5.0.run`、Debian/Ubuntu 原生包 `mynux_0.5.0_amd64.deb`，以及传统压缩包 `Mynux-0.5.0-Linux.tar.gz` 三种形式：
+0.6 Linux 的交付形式为 `Mynux-Setup-0.6.0.run`、`mynux_0.6.0_amd64.deb` 与 `Mynux-0.6.0-Linux.tar.gz`，均已随定版发布。安装方式如下：
 
 **用户范围（默认，不需要 root）**，安装到 `~/.local`：
 
-0.5.0 起提供三种 Linux 安装方式（推荐前两种一键方式）：
+Linux 支持三种安装方式（推荐前两种一键方式）；三者均已通过隔离安装/解包验收：
 
-**方式 A：一键自解压安装程序 `Mynux-Setup-0.5.0.run`（通用发行版，默认免 root）**
+**方式 A：一键自解压安装程序 `Mynux-Setup-0.6.0.run`（通用发行版，默认免 root）**
 
 单文件自带全部程序，无需先解压，默认装到 `~/.local` 并自动向 `~/.bashrc` 写入托管 PATH 块：
 
 ```sh
-chmod +x Mynux-Setup-0.5.0.run
-./Mynux-Setup-0.5.0.run                 # 交互确认后安装；非交互加 --yes
+chmod +x Mynux-Setup-0.6.0.run
+./Mynux-Setup-0.6.0.run                 # 交互确认后安装；非交互加 --yes
 # 新开终端即可直接使用；当前终端立即生效：
 export PATH="$HOME/.local/bin:$PATH"
 mynux --version
 
 # 一键卸载（自动清除文件和 .bashrc 的托管 PATH 块）：
-./Mynux-Setup-0.5.0.run --uninstall --yes
+./Mynux-Setup-0.6.0.run --uninstall --yes
 ```
 
-系统范围安装（需要 root）：`sudo ./Mynux-Setup-0.5.0.run --scope system`（默认 `/usr/local`）。
+系统范围安装（需要 root）：`sudo ./Mynux-Setup-0.6.0.run --scope system`（默认 `/usr/local`）。
 
-**方式 B：Debian / Ubuntu / Kali 原生包 `mynux_0.5.0_amd64.deb`**
+**方式 B：Debian / Ubuntu / Kali 原生包 `mynux_0.6.0_amd64.deb`**
 
 用系统包管理器安装，文件落在 `/usr/lib/mynux`，命令通过 `/usr/bin/mynux` 直接可用（无需配置 PATH）：
 
 ```sh
-sudo apt install ./mynux_0.5.0_amd64.deb     # 或 sudo dpkg -i mynux_0.5.0_amd64.deb
+sudo apt install ./mynux_0.6.0_amd64.deb     # 或 sudo dpkg -i mynux_0.6.0_amd64.deb
 mynux --version
 sudo apt remove mynux                         # 或 sudo dpkg -r mynux（自动清除 /usr/lib/mynux 与软链接）
 ```
@@ -100,9 +100,9 @@ sudo apt remove mynux                         # 或 sudo dpkg -r mynux（自动�
 **方式 C：压缩包内引导脚本（手动解包）**
 
 ```sh
-tar -xzf Mynux-0.5.0-Linux.tar.gz
-cd Mynux-0.5.0-Linux
-./installer/linux/install.sh --release ../Mynux-0.5.0-Linux.tar.gz --update-path
+tar -xzf Mynux-0.6.0-Linux.tar.gz
+cd Mynux-0.6.0-Linux
+./installer/linux/install.sh --release ../Mynux-0.6.0-Linux.tar.gz --update-path
 ```
 
 常用可选参数：
@@ -114,10 +114,10 @@ cd Mynux-0.5.0-Linux
 
 ```sh
 # 自定义前缀并更新 PATH
-./installer/linux/install.sh --release ../Mynux-0.5.0-Linux.tar.gz --prefix /opt/mynux --update-path
+./installer/linux/install.sh --release ../Mynux-0.6.0-Linux.tar.gz --prefix /opt/mynux --update-path
 
 # 系统范围（需 root）
-sudo ./installer/linux/install.sh --release ../Mynux-0.5.0-Linux.tar.gz --scope system
+sudo ./installer/linux/install.sh --release ../Mynux-0.6.0-Linux.tar.gz --scope system
 ```
 
 **卸载**：安装后，卸载脚本位于 `<prefix>/share/mynux/installer/linux/uninstall.sh`。默认用户范围对应 `~/.local/share/mynux/installer/linux/uninstall.sh`：
@@ -152,7 +152,7 @@ mynux --version
 mynux test
 ```
 
-版本信息应以 `mynux 0.4.0` 开头。`test` 会运行随附的 golden、VM、native 与回归对照用例；Linux 安装后会自动在 `<prefix>/share/mynux/tests` 查找测试目录。正常结果是 **通过 101，失败 0，跳过 0**，退出码 0。这一步只验证发布程序和随附测试，不需要你先学会写代码。
+定版安装后的版本信息应以 `mynux 0.6.0` 开头。`test` 会运行随附的 golden、VM、native 与回归对照用例；Linux 安装后会自动在 `<prefix>/share/mynux/tests` 查找测试目录。Windows Setup.exe 与 Linux .run 均已在隔离目录完成安装→固定集 **211/0/0**→卸载闭环。这一步只验证安装程序及随附测试，不需要你先学会写代码。
 
 ### 2.4 准备编辑器
 
@@ -246,7 +246,7 @@ count + 10: 13
 |---|---|---|
 | 命令参数 | 在变量名前加 `$` | `echo $count` |
 | 表达式 | 直接写变量名 | `let next count + 1` |
-| 字符串插值 | 双引号中用 `$name` 或 `${name}` | `echo "hello $name"` |
+| 字符串插值 | 双引号字符串中用 `$name` 或 `${name}`（命令参数与表达式都适用） | `echo "hello $name"`、`let s "id=${id}"` |
 
 命令参数中的裸词默认就是普通文字。假设 count 的值为 3：
 
@@ -255,7 +255,43 @@ echo count       # 输出文字 count
 echo $count      # 输出变量值 3
 ```
 
-表达式里直接写 `count + 1`，不要写 `$count + 1`。
+表达式里直接写 `count + 1`，不要写 `$count + 1`。但**双引号字符串内部**使用的是插值语法，和命令参数一致：
+
+```mynux
+let name "abc"
+let x 1
+let a "f=$name.txt"       # f=abc.txt（.txt 后缀按文件名保留）
+let b "f=${name}.txt"     # f=abc.txt（花括号明确变量边界）
+let c "a=${x}b"          # a=1b；表达式里的双引号字符串同样插值
+let d 'a=${x}b'          # a=${x}b；单引号是纯字面量
+echo "echo: $name"        # 命令参数与表达式字符串规则相同
+```
+
+插值支持 `$name`、`${name}`、字段 `$obj.field`、下标 `${items[0]}`、链式下标 `${m[0][1]}` / `$m[0][1]`、位置参数 `$0..$9`、`$@`、`$#`、状态 `$?` 以及命令替换 `$(...)`（tree 后端；VM 对命令替换仍按子集限制拒绝）。`${...}` 的变量边界明确，复杂的点后缀请写 `${name}.json`，不要依赖裸 `$name.json` 的解析；下标表达式内若需要字符串，优先用单引号（如 `${m['x']}`），避免与外层双引号发生二次转义。未声明变量的插值在运行时展开为空串，`check` 会给出 E1204 警告（不使退出码非零）。转义差异：命令参数的双引号保留 `\n` 字面（shell 风格），表达式双引号字符串按语言字符串解码 `\n`、`\t`、`\0`；写 `\$` 可阻止插值。
+
+命令参数中的裸 `true` / `false` / `null` 是**真正的 Bool / Null**，不是文本：
+
+```text
+collections.map "k" false     # {"k": false}，不是 {"k": "false"}
+json.stringify null           # null，不是 "null"
+echo true                     # 仍然输出文字 true（echo 是内建，不做求值）
+```
+
+调用用户函数/方法时，形参有显式类型且调用者是字面词时，会按声明类型解析该词的变量值（如 `add count 4` 里的 `count` 若为 3，则传 3）。
+
+### 3.3.1 下标访问 `$v[i]`
+
+List、Text、Map 支持下标：
+
+| 表达式 | 结果 |
+|---|---|
+| `$list[0]` | 第 0 个元素 |
+| `$text[0]` | 第 0 个**字符**（按 Unicode 字符计，不是字节） |
+| `$map[0]` | 第 0 个键（插入顺序） |
+
+越界是显式错误（退出码 1），不会返回 null，也不会退回成文本拼接（旧版本会把 `$a[0]` 静默输出成 `[1, 2, 3][0]`）。下标必须写在紧贴的位置：`$a[0]`；`$a [0]` 是三个独立词。
+
+链式下标按从左到右逐级取值：`$m[0][1]`、`${m[0][1]}`、`${m[0]}[1]` 等价；若第一级结果不是 List/Text/Map，继续下标会报 TypeError（不会再拼出 `10[0]` 这类旧文本）。紧贴的下标后可以继续接文本，例如 `A$m[0][1]B` 是一个词 `A20B`。在双引号内，`"$m[0][1]"`、`"${m[0][1]}"` 同理。
 
 ### 3.4 括号、表达式与注释
 
@@ -969,6 +1005,28 @@ function main {
 
 `check` 可能通过，因为它不是完整静态类型检查器；`run` 会以退出码 2 报 TypeError，并给出参数名、所需类型、实际类型、源码行列和调用栈。
 
+`check` 是静态契约检查，不是完整静态类型检查器。运行期可被 `try/catch` 捕获的类型不符（例如 `return "x"` 对 `returns:Int`）可能只产生警告，不改变退出码；E1204 未声明变量同样是警告。`check` 退出码非零的项在 `run` 一定以非零拒绝（或同语义报错）；运行期类型错误仍以实际执行为准。
+
+#### 11.3.1 check 诊断码
+
+`check` 的每条诊断带稳定错误码，格式 `错误[E1201] 缺少返回值: ...` 或 `警告[E1204] ...`，并用 `mynux explain E1201` 查含义与一行修复建议。错误级诊断使退出码为 2；警告级诊断（如 E1202、E1204）只输出提示，退出码仍为 0。
+
+| 码 | 含义 |
+|---|---|
+| E1201 | 声明了返回类型，但函数体没有任何 return/exit/throw 终止语句 |
+| E1202 | return 的字面量类型与声明不符（警告，不影响退出码） |
+| E1203 | await 出现在非 async 函数体内（入口 main 天然允许 await） |
+| E1204 | 命令参数或字符串插值里的 `$name` 未声明（**警告**，不改变退出码；运行时展开为空串；`check` 仍提示拼写风险） |
+| E1205 | import 的模块在源码树/主文件目录/vendor 中都不存在 |
+| E1206 | `main` 有多个参数，或仅有的一个参数不是 `List` |
+| E1207 | 同一作用域内重复声明变量/函数/类 |
+| E1208 | 对 const 绑定执行 set |
+| E1209 | 泛型调用的类型实参个数与声明不一致 |
+| E1210 | 泛型签名引用了未知类型名 |
+| E1211 | 同一类型参数在不同位置推断出冲突的字面量类型 |
+| E1212 | 返回值引用了函数体内的局部变量，可能逃逸（--strict-borrow） |
+| E1213 | 闭包捕获的局部变量在闭包定义后被重新赋值（--strict-borrow） |
+
 ### 11.4 后端相关问题
 
 - `vm` 执行纯语言子集，有执行步数上限，默认 1000 万步，可用 `mynux vm --max-steps N` 调整；超限以退出码 1 结束并提示可能存在死循环。`vm` 不承担完整模块系统和全部标准库。
@@ -1113,17 +1171,57 @@ speak: 你好!
 
 `std.regex`、`std.csv`、`std.net`、`std.crawl` 在 0.5.0 中均已实现：在 `run` 与 `vm` 后端可用；native 遇到它们会自动回退 `run`。API 与示例见 17.8、17.3，不在本节正文教程展开。
 
+#### 脚本参数（argv）
+
+`mynux run f.mynux a b c` 中 `f.mynux` 之后的 `a b c` 全部是**脚本参数**：即便以 `-` 开头（`--verbose`、`-x`）也不会被 CLI 当成选项，唯一例外是写在文件**之前**的 `--max-steps`。三个后端（`run`/`vm`/`native`）的 argv 语义完全一致。
+
+脚本里有三种读法，内容相同：
+
+| 形式 | 类型 | 说明 |
+|---|---|---|
+| `$args`（只读全局） | List[Text] | 完整参数列表；无参数时是空 List（不是未定义变量） |
+| `$1` … `$9` | Text | 第 1..9 个参数；缺省展开为空串（不报错） |
+| `$@` | List[Text] | 与 `$args` 相同 |
+| `$#` | Int | 参数个数 |
+| `$0` | Text | 程序名（`run`/`vm` 报脚本路径） |
+| `function main argv:List { ... }` | List[Text] | 入口 `main` 声明 1 个形参时自动传入参数列表；声明 0 个则不传 |
+
+```
+# f.mynux
+import std.collections
+function main {
+    echo "n:" $#
+    echo "all:" $args
+    for a in $args {
+        echo "arg:" $a
+    }
+}
+```
+
+```
+$ mynux run f.mynux alpha "two words"
+n: 2
+all: ["alpha", "two words"]
+arg: alpha
+arg: two words
+```
+
+`$args` 是只读绑定（`const` 语义），`set args ...` 报"不能修改不可变绑定 'args'"。可用 `let mine $args` 复制一份再改动。参数原样透传、不会被再次拆词：`"two words"` 始终是单个元素。
+
 ### 13.2 std.fs
 
 | 功能 | 常用写法 |
 |---|---|
-| 读取 UTF-8 文本 | `fs.read_file $path` |
+| 读取 UTF-8 文本 | `fs.read_file $path`；文件是二进制时报错并提示改用 `fs.read_bytes` |
+| 读取原始字节 | `fs.read_bytes $path` → Bytes；`collections.len` 得字节数，`collections.get` 取单字节 |
 | 覆盖写文本 | `fs.write_file $path $content` |
+| 写入原始字节 | `fs.write_bytes $path $bytes`；接受 Bytes、`List[Int]`（0..=255）或 Text（按 UTF-8 编码） |
 | 追加文本 | `fs.append_file $path $content` |
 | 判断存在 | `fs.exists $path` |
 | 列出排序后的目录项 | `fs.list_dir $path` |
 | 递归创建目录 | `fs.mkdir $path` |
-| 删除文件或递归目录 | `fs.remove $path`，谨慎使用 |
+| 删除文件或递归目录 | `fs.remove $path`，严格：不存在即报错 |
+| 存在才删除 | `fs.remove_if_exists $path` → Bool（删掉了 true，本来就没有 false） |
 | 当前工作目录 | `fs.cwd` |
 
 ### 13.3 std.text
@@ -1141,8 +1239,18 @@ speak: 你好!
 | Int 转 Text | `text.from_int $x` | 参数不是 Int → TypeError（未捕获退出码 2） |
 | Float 转 Text | `text.from_float $x` | 参数不是 Float → TypeError（退出码 2） |
 | Bool 转 Text | `text.from_bool $x` | 参数不是 Bool → TypeError（退出码 2） |
+| Text 转 Int | `text.to_int $s` | 非法输入/溢出 → RuntimeError（退出码 1），**不会**静默变 0 |
+| Text 转 Float | `text.to_float $s` | 非法输入 → RuntimeError（退出码 1） |
+| 按字符切片 | `text.slice $s $start $end` | 越界自动截断，不报错 |
+| 取第 i 个字符 | `text.char_at $s $i` | 越界返回 null |
+| 前缀/后缀判断 | `text.startswith $s $p`、`text.endswith $s $x` | — |
+| 首次出现位置 | `text.index_of $s $needle` | 不存在返回 -1 |
+| 重复 | `text.repeat $s $n` | `n < 0` 或结果超 64 MiB → RuntimeError（退出码 1） |
+| 左右填充 | `text.pad_left $s $width $fill`、`text.pad_right ...` | `fill` 为空 → RuntimeError（退出码 1） |
 
 三个 `from_*` 不做字符串解析，也不做隐式数值转换：`from_int` 不接受 Float，`from_float` 不接受 Int，`from_bool` 不接受 Int/Float/Text。
+
+`to_int` / `to_float` 接受前后空白与（整数）前导 `+`/`-` 号；`slice` / `char_at` / `index_of` 全部按**字符**（不是字节）计下标，负下标从尾部数，因此对中文等非 ASCII 文本同样正确。
 
 ### 13.4 std.collections
 
@@ -1173,6 +1281,10 @@ speak: 你好!
 | 较小者 | `math.min a b` | 同类型取较小者 | 同 max |
 | 平方根 | `math.sqrt $x` | 非负数值返回 Float | 既非 Int/Float → TypeError；负数 → RuntimeError（退出码 1） |
 | 向下取整 | `math.floor $x` | Int 原样返回；Float 向下取整为 Int | 既非 Int/Float → TypeError；结果超出 i64 范围 → RuntimeError（退出码 1） |
+| 四舍五入 | `math.round $x` | Int 原样返回；Float 四舍五入为 Int（0.5 远离零） | 既非 Int/Float → TypeError；NaN/无穷/越界 → RuntimeError（退出码 1） |
+| 幂 | `math.pow $base $exp` | 两个 Int → Int（i64 回绕）；任一侧 Float → Float | 整数指数为负 → RuntimeError（退出码 1，需要小数幂请先 `math.to_float`）；非数值 → TypeError |
+| Int → Float | `math.to_float $x` | Int 转 Float，Float 原样 | 非 Int/Float → TypeError |
+| Float → Int | `math.to_int $x` | 向零截断（`3.9` → `3`，`-3.9` → `-3`） | NaN/无穷/越界 → RuntimeError（退出码 1）；非 Int/Float → TypeError |
 
 补充规则：
 
@@ -1186,6 +1298,9 @@ speak: 你好!
 |---|---|---|
 | 当前毫秒 | `time.now_ms` | 返回自 Unix 纪元起的毫秒数 Int；同一运行时实例内单调不减，即使系统时钟回拨也不小于上一次值 |
 | 休眠 | `time.sleep_ms $ms` | 当前线程休眠指定毫秒后返回 Null；参数非 Int → TypeError；`ms < 0` → RuntimeError（退出码 1） |
+| 格式化时间 | `time.format_ms $ms "%Y-%m-%d %H:%M:%S"` | 把 Unix 纪元毫秒按 UTC 格式化成 Text | 不支持的格式符或尾部孤立 `%` → RuntimeError（退出码 1）；参数非 Int → TypeError |
+
+`format_ms` 支持的格式符：`%Y`（4 位年）、`%m`（月）、`%d`（日）、`%H`（时）、`%M`（分）、`%S`（秒）、`%f`（毫秒 3 位）、`%%`（百分号）。时间按 **UTC** 解释，不做时区换算；不引入任何时间库，civil 日期用整数算法从天数直接换算。
 
 `now_ms` 不接受参数。系统时间获取异常时抛普通 RuntimeError。
 
@@ -1537,17 +1652,17 @@ Windows 可使用 `build-windows.ps1`，Linux 使用 `build-linux.sh`。Windows 
 - 完整 AOT 编译、完整 native 容器/对象尚未提供；调试器、profiler、LSP 尚未提供。
 - **自举（self-hosting，用 Mynux 写 Mynux 自身工具链）是官方非目标**：用户 2026-12-24 决定，0.5 及以后均不做，编译器/运行时保留 Rust 底座；不要把自举当作待补能力。原则：自举只有在确实带来可证明优势时才值得考虑，若拖慢性能则无必要；当前不列为缺口，未证明收益前不重新引入，资源集中在性能、功能、标准库、安装与测试。
 
-0.5.0 已交付的能力与严格后端边界均列于第 17 章，按表内标注的后端范围使用即可。
+0.5.0 历史版能力与后端边界记录于第 17 章；0.6 当前核验状态见第 18.0 节。
 
 更详细的实现原因、性能口径和测试证据见《Mynux语言设计实现与优化详录》。接续开发先看《Mynux实时进度与续作交接》。
 
 ## 17. 0.5.0 能力边界与新增能力说明
 
-> 本章说明 0.5.0 已交付的能力与后端边界。0.5.0 在 Windows 与 Kali Linux 上的 `mynux test` 均为 **150 通过 / 0 失败 / 0 跳过**，Rust workspace 全量测试双端 0 失败，独立对抗套件 66/66 通过。
+> 本章记录 0.5.0 历史版能力与当时的后端边界。0.5.0 在 Windows 与 Kali Linux 上的 `mynux test` 曾为 **150 通过 / 0 失败 / 0 跳过**，Rust workspace 全量测试双端 0 失败，独立对抗套件 66/66 通过；这些结果不代表 0.6 当前候选已复验。
 
 ### 17.1 工程与测试基线
 
-| 项 | 0.4.0 稳定回退线 | 0.5.0 发布版 |
+| 项 | 0.4.0 稳定回退线 | 0.5.0 历史发布版 |
 |---|---|---|
 | 工程路径 | `D:\engineering\Mynux-0.4-stable` | `D:\engineering\Mynux-0.5` |
 | 版本 | `mynux 0.4.0` | `mynux 0.5.0` |
@@ -1559,7 +1674,11 @@ Windows 可使用 `build-windows.ps1`，Linux 使用 `build-linux.sh`。Windows 
 
 | 能力 | 语法 / API / 命令 | 后端支持与边界 |
 |---|---|---|
-| 擦除式泛型 | `function f<T>(x:T) returns:T` 或命令式调用 `f<T> x` | `run`/`vm`/`native` 均支持；静态检查参数个数与未闭合尖括号；运行期擦除，不做类型特化 |
+| 擦除式泛型 | `function f<T>(x:T) returns:T`（括号形式是空格参数列表的别名）或命令式调用 `f<T> x` | `run`/`vm`/`native` 均支持；静态检查参数个数与未闭合尖括号；运行期擦除，不做类型特化 |
+| 泛型类字段 | `class Box<T> { field value T }` + `Box<Int>(10)` | 字段/形参/返回类型/`let x:T` 标注若命名类型参数，运行期一律擦除，三后端同值 |
+| 下标访问 | `$list[0]`、`$text[0]`、`$map[0]` | 越界显式错误（rc=1）；VM 与 native 一致（native 不支持时回退 run） |
+| 入口检查 | 无 `main` 且只有声明 | 报“入口错误”rc=2；名字与 `main` 编辑距离 1-2 时提示疑似拼写错误。空文件仍是合法 no-op |
+| 默认 check 的捕获面 | `mynux check file...` | 缺少返回路径、await 上下文、未声明 `$var`、缺失 import、main 多于一个参数或单参数非 List、重复声明、const 重赋值；逐条带 E12xx 码 |
 | `async` / `await` | `async function`；`await expr`；`f.cancel()` / `async_cancel f` | **仅 `run`**：单线程 FIFO 协作调度，支持取消与异常传播（非多核并行）。`vm` 编译期明确拒绝 rc=2；`native` 不在机器码内执行 async（回退或拒绝） |
 | 关联值枚举 | `enum Result { Ok(v) Err(msg) }`；`match` `case Result.Ok(n)` | **仅 `run`**：支持构造、解构、相等比较、嵌套容器；`vm` 值模型不支持 payload |
 | `extends` / `super` / 跨文件继承 | `class Sub extends Base` 或 `import app.mod` 后 `extends mod.Base`；`super.方法(...)` | **`run`**（含跨文件模块前缀继承与单文件 `super` 链）；裸 `super` 报错；`vm` 不支持跨文件继承 |
@@ -1571,11 +1690,11 @@ Windows 可使用 `build-windows.ps1`，Linux 使用 `build-linux.sh`。Windows 
 | 独立 AOT | `mynux aot <src.mynux> -o <out.exe>`（可加 `--max-steps N`） | 生成**不含解释器**的独立 PE32+（Win）/ 静态 ELF64（Linux）机器码。仅支持 Int/Bool/有限 Text 纯计算子集（支持函数调用、递归、算术与比较、Bool 输出）。容器、对象、异常、GC、import、外部命令**不支持**，超集构建期拒绝（rc=1）不留文件。运行时支持 512 深度守卫（rc=1）、步数上限（rc=1）、除零（rc=1）与类型错误（rc=2）。**体积上限提醒**：当前预留 `.text` 代码窗口为 4KB，过大函数体编译会触发内部断言退出 101（未产出文件），大程序暂不建议用 AOT |
 | LSP / 调试器 / Profiler | `mynux lsp` / `mynux debug` / `mynux prof` | 见 17.10 |
 
-### 17.3 数组（List）与元组（Tuple）的真实写法（重要）
+### 17.3 数组（List）与元组（Tuple）的真实写法（0.5 历史口径，0.6 已部分更新）
 
-- **数组能力（List）已内置**，支持增、删、改、查、排序、切片、遍历，但**没有方括号字面量和方括号下标语法**：
-  - 创建：`collections.list 3 1 2`（不支持写 `let a [1, 2, 3]`）；
-  - 读取元素：`collections.get $xs 0`（不支持写 `$xs[0]` 或 `xs[0]`，越界时 `get` 返回 `Null` 或指定默认值）；
+- **数组能力（List）已内置**，支持增、删、改、查、排序、切片、遍历。0.6 起支持下标访问（见 3.3.1），0.5 时代的以下约束已失效：
+  - 创建：`collections.list 3 1 2`（仍不支持 `let a [1, 2, 3]` 方括号字面量）；
+  - 读取元素：`collections.get $xs 0`，或 **0.6 下标** `$xs[0]`（越界报错，不再返回 Null）；
   - 修改元素：`collections.set $xs 0 99`（List 下标越界会报错）；
   - 追加与弹出：`collections.push $xs 9`、`collections.pop $xs`；
   - 长度/切片/排序：`collections.len $xs`、`collections.slice $xs 0 2`、`collections.sort $xs`（返回新列表）。
@@ -1583,12 +1702,12 @@ Windows 可使用 `build-windows.ps1`，Linux 使用 `build-linux.sh`。Windows 
 
 ### 17.4 源码打包工具对 Python 的说明
 
-- 运行已安装/已编译的 Mynux（`mynux.exe`、`mynux`）执行 `.mynux` 脚本**完全不需要 Python**（语言本体为纯 Rust）。
-- 若你从源码执行发布打包脚本 `package-release.py` 或 `installer/linux/build_oneclick.py`、或运行 `independent-tests/run_adversarial.py` 对抗测试，需要本机有 Python 3.10+（对抗测试脚本只用 Python 在 127.0.0.1 起临时本地 HTTP 服务器，不访问外网）。日常编译使用 `cargo build --release --workspace --offline` 即可，编译过程不依赖 Python。
+- 安装后的 Mynux（`mynux.exe`、`mynux`）执行 `.mynux` 脚本，以及运行已生成的 `.run` 安装器，都不需要 Python（语言本体为纯 Rust）。
+- 从源码构建发布包时，运行 `package-release.py` 或 `installer/linux/build_oneclick.py` 等打包 helper 需要 Python 3.10+；运行 `independent-tests/run_adversarial.py` 对抗测试也需要 Python 3.10+（脚本只在 `127.0.0.1` 启动临时本地 HTTP 服务器，不访问外网）。Rust 编译本身可用 `cargo build --release --workspace --offline` 完成，不依赖 Python。
 
-### 17.7 P0 修复后的语义契约（已签字，适用 run/VM/native/check）
+### 17.7 0.5 语义契约参考与当前边界
 
-> 以下规则是 Wave-2 正式复验签字后的前端/静态层口径，来源 `docs/next/阻断修复-前端.md`；用于理解报错与边界，不改变第 3–12 章的基础写法。
+> 以下内容保留前端/静态层规则，来源 `docs/next/阻断修复-前端.md`，并已纳入 0.6 最终全量验收。`main` 可无参或带一个 `List` 参数；`check` 对其他参数形态报 E1206。native 对带参入口会拒绝并回退 `run`，该路径已回归。
 
 **顶层裸赋值（命令层规则，P0-05 仲裁口径）**
 
@@ -1669,7 +1788,7 @@ function main {
 
 | 命令 | 位置参数 | 说明 |
 |---|---|---|
-| `mynux pkg add <name> [requirement]` | 包名；约束可省略（缺省 `*`） | 向 manifest 追加依赖并解析安装 |
+| `mynux pkg add <name> [requirement]` | 包名；约束可省略（缺省 `*`） | 向 manifest 追加依赖并解析安装（历史 0.5 能力记录；0.6 状态见第 18.0 节） |
 | `mynux pkg install` | 无 | 按 manifest 解析安装；`--locked` 严格按锁文件安装 |
 | `mynux pkg verify` | 无 | 依据锁文件复核归档/文件哈希，检出篡改与孤儿 |
 | `mynux pkg list` | 无 | 列出锁文件已锁定包及来源 |
@@ -1830,7 +1949,7 @@ function main {
 
 ### B.3 自检清单
 
-- main 是否无参数并只返回 Int/Null。
+- main 是否无参数或仅声明一个 `List` 参数，并只返回 Int/Null；带参 main 在 native 下应安全回退 run。
 - 命令参数与表达式中的变量写法是否混淆。
 - 函数参数数量、顺序、类型是否匹配。
 - 条件是否为 Bool，Int/Float/Text 是否混算。
@@ -1851,10 +1970,11 @@ function main {
 | 命令 | 用途 |
 |---|---|
 | `mynux --version` | 查看版本、构建与平台 |
-| `mynux run file` | 完整 tree 后端执行 |
-| `mynux vm [--max-steps N] file` | 纯语言子集 VM 执行，默认 1000 万步上限 |
-| `mynux native [--explain] file` | 有限纯计算 JIT，必要时回退 run |
-| `mynux check file` | 语法与共同声明检查，不执行 |
+| `mynux run [--max-steps N] file [脚本参数...]` | 完整 tree 后端执行；文件之后的参数全部作为脚本参数 |
+| `mynux vm [--max-steps N] file [脚本参数...]` | 纯语言子集 VM 执行，默认 1000 万步上限 |
+| `mynux native [--explain] file [脚本参数...]` | 有限纯计算 JIT，必要时回退 run |
+| `mynux check file...` | 静态检查（不执行），可一次多个文件；错误退出 2、警告不影响退出码 |
+| `mynux explain CODE` | 查看 check 诊断码（E1201..E1213）的含义与修复建议 |
 | `mynux repl` | 交互会话，`:quit` 或 `:exit` 退出 |
 | `mynux commands [file]` | 查看可见命令与符号 |
 | `mynux which name` | 查看名字解析 |
@@ -1865,13 +1985,13 @@ function main {
 
 | 模块 | 导出函数 |
 |---|---|
-| `std.fs` | read_file、write_file、append_file、exists、list_dir、mkdir、remove、cwd |
-| `std.text` | lines、split、trim、join、lower、upper、contains、replace、len、from_int、from_float、from_bool |
+| `std.fs` | read_file、read_bytes、write_file、write_bytes、append_file、exists、list_dir、mkdir、remove、remove_if_exists、cwd |
+| `std.text` | lines、split、trim、join、lower、upper、contains、replace、len、from_int、from_float、from_bool、to_int、to_float、slice、char_at、startswith、endswith、index_of、repeat、pad_left、pad_right |
 | `std.collections` | len、keys、values、has、get、set、push、pop、range、list、map、unique、sort、reverse、slice |
 | `std.json` | parse、stringify |
 | `std.process` | capture、run、spawn |
-| `std.math` | abs、max、min、sqrt、floor |
-| `std.time` | now_ms、sleep_ms |
+| `std.math` | abs、max、min、sqrt、floor、round、pow、to_float、to_int |
+| `std.time` | now_ms、sleep_ms、format_ms |
 | `std.random` | seed、rand_int |
 
 各函数的参数类型、返回值和失败语义见第 13 章。除本表基础模块外，0.5.0 另有 `std.math`、`std.time`、`std.random`（见第 13 章）以及 `std.regex`、`std.csv`、`std.net`、`std.crawl`（在 `run` 与 `vm` 可用，详见第 17 章）。
@@ -1902,3 +2022,157 @@ function main {
 | 队列 | 先进先出的数据组织方式 |
 | 闭包 | 携带定义时环境的函数值 |
 | 稳定排序 | 排序后相等元素保持原来相对顺序 |
+
+---
+
+## 18. 0.6.0 的行为变更与新增能力（从 0.5 升级必读）
+
+0.6.0 是 0.5.0 的加固版，不是新语言。本章记录迁移时需要关注的行为约定；0.6 已通过双端全量验收（见 18.0）。
+
+### 18.0 当前验证状态（2026-12-28 定版）
+
+用户报告建立的对抗基线为 **1 项 P0、17 项 P1、16 项 P2、1 项部分成立 P3**。全部 P0/P1/P2 均已修复并双端实跑；P3-01 已修复（`*` 选择器与空属性名诊断），P3-02 按完成顺序契约处理（调度器按任务完成顺序返回，行为确定且稳定，不改回种子顺序）。**0.6.0 已定版**，最终提交由 tag `0.6.0` 指向。
+
+最终收尾轮用原始 fixture 再次复验时发现并关闭了 5540982 上的 4 项 P1 残留：P1-04（表达式双引号字符串未插值，已统一到共享插值语法）、P1-06（`f 1 (f 2)` 报参数个数错前 run 丢弃已产生的 stdout）、P1-07（链式下标/花括号链不完整）、P1-08（E1204 警告与 env 前缀作用域）；同时补齐 borrow/generics/static 遍历与模块内构造器定义文件归因。
+
+- 定版源码：分支 `0.6` 的最终收尾提交（tag `0.6.0`）；双端验收证据见《总体大纲》第 12 节与《详录》第 11.4、B.6 节。
+- **P0-01** native 带参 `main`：机器码生成前拒绝并安全回退 `run`；Windows native 37/37、backend parity 16/16。
+- **P1 全部核销**：P1-13（跨模块函数与构造器错误归因到定义文件）、P1-14（check 端模块存在性大小写敏感扫描，与 run 收敛）、P1-15（`import demo-core.core` 连字符包名 + vendor 子模块短名声明）、P1-16（泛型类型实参个数 run/vm 编译期拒绝，与 check E1209 收敛）；此前已修 P1-01/02/03（双端平台分支）、P1-05（括号内 `$x` 拒绝）、P1-09~12（爬虫 RFC）、P1-17（裸变量实参）。P1-04/P1-06/P1-07/P1-08 在最终收尾轮重新修复并回归。
+- **P2 全部核销**：P2-01/03/06/07/08/10/11/12/14/15/16 均有定向回归证据；P2-02/04/05/09/13 已修或按契约保留（见《详录》11.6 表）。
+- 双端验收：Windows workspace **763 passed / 0 failed** + 固定集 **211/0/0** + check_consistency 6/6 + backend parity 28/28；Kali `cargo test --workspace --offline -j2` 全部通过 + 固定集 **211/0/0** + fmt 检查通过；双端 AOT CLI 9/9、native 37/37。爬虫仅 `real_https_smoke` 为显式 opt-in ignored。Windows Setup.exe 与 Linux .run/.deb 均完成隔离安装/解包验收。
+- 已知语法边界（有意保留，见《详录》第 13 节）：`$name.json.gz` 复杂点后缀、动态 callable 相邻调用、pipefail、async 真并行、自举。
+
+### 18.1 会改变 0.5 程序行为的改动
+
+| # | 0.5 写法 | 0.5 实际行为 | 0.6 行为 | 你需要做什么 |
+|---|---|---|---|---|
+| 1 | `echo ((2 + 3) * 4)` | 报"括号没有闭合" | 输出 `20` | 无需改动——0.5 的报错是错的 |
+| 2 | `let r (f 5 > out.txt)` | `out.txt` 被清空为 0 字节，`r` = 5 | 报错：括号内 `>` 语义有歧义 | 要做比较写 `((f 5 > x))`；要重定向把 `>` 移到括号外 |
+| 3 | `$a[0]` / `$s[0]` | 原样输出 `[1, 2, 3][0]` / `hello[0]` | 取下标；越界报错 | 无需改动——0.5 的结果是错的 |
+| 4 | `collections.map "k" false` | 得到文本 `"false"` | 得到 Bool `false` | 若曾靠字符串比较判断，改为布尔比较 |
+| 5 | `super.speak words` | 把 `"words"` 这个字面量传进去 | 正常求值 `words` | 无需改动——0.5 的结果是错的 |
+| 6 | `function id ...` | 机器上装了 `/usr/bin/id` 就报名字冲突 | 始终允许 | 无需改动；要调系统命令写 `command id` |
+| 7 | 没有 `main`，或入口拼成 `mian` | 静默 rc=0，无任何输出 | 提示"疑似入口拼写错误"并以 rc=2 退出 | 若有意只写顶层语句，请显式加 `function main {}` |
+| 8 | `exit "abc"` / `exit 1.5` | 打一行 TypeError，然后继续执行，rc=0 | 以 rc=2 终止 | 修正 `exit` 的参数类型 |
+| 9 | `let b Box<Int>(10)` | `TypeError: 字段 'Box.value' 需要 T` | 正常擦除，可用 | 无需改动——0.5 不可用 |
+| 10 | `while (read line) { ... }` | `read` 恒返回 null，`while` 报 TypeError；空行会提前结束循环 | `read line` 把行绑定到 `line` 并返回 Bool（true=读到一行，false=EOF）；空行得到 `""` 且返回 true | 现在可以正常写按行循环 |
+| 11 | `mynux run f.mynux a b` | `a b` 被静默丢弃 | 作为位置参数传给脚本，见 18.2 | 无需改动 |
+| 12 | `echo hi > /dev/null`（Windows） | 报"无法写入 'C:\dev\null'" | 正常工作 | 无需改动 |
+| 13 | 中文控制台输出、`cmd /c echo 中文` 的捕获（Windows） | 乱码 | 正常显示 | 无需改动 |
+| 14 | `mynux check` 对合法程序报错 | 接口方法签名、`main` 内 `await`、`exit` 函数被误报；未定义变量、缺失模块被漏检 | 与 `run` 一致 | 删掉为绕过 `check` 而写的临时写法 |
+| 15 | 函数体内有语法错误 | 只报一条指向 `function main {` 的假错误 | 直接报真实出错位置 | 无需改动 |
+| 16 | `function f<T>(x:T) returns:T` | 语法错误（只有 `function f<T> x:T` 能过） | 两种写法都可以 | 无需改动 |
+| 17 | `myid<Int> 123` | 被当输入重定向，去找名为 `Int` 的文件 | 按泛型调用解析 | 无需改动——0.5 不可用 |
+| 18 | 表达式双引号字符串中的 `$name` / `${name}` | 保持字面，不插值 | 与命令参数共享插值语法；`\n` 等仍按语言字符串解码 | 要输出字面 `$` 写 `\$` 或用单引号；`"cost $5"` 里的 `$5` 现在按位置参数读取（无参数时为空） |
+| 19 | `$m[0][1]` / `${m[0][1]}` | 第二个括号被拼成字面文本；非引号花括号链词法失败 | 链式下标逐级取值；非容器继续下标报 TypeError；紧邻后缀仍属同一词 | 旧代码若依赖字面 `[0]`，改写为字符串 |
+| 20 | `check` 将未声明 `$name` 报 E1204 错误；`x=1 echo hi` 的 `x` 被错误登记 | E1204 改为警告（不影响退出码）；命令前缀不污染作用域；standalone `x=1` 才会对后续可见 | 若脚本靠 `check` 退出码拦截拼写错误，改为检查 stderr 的 E1204 警告 |
+| 21 | `f 1 (f 2)` 在 run 丢弃嵌套调用已打印的 `2`，vm 保留 | 三后端均保留错误前 stdout：先输出 `2`，再报参数个数错 rc=1 | 无——旧行为是输出丢失 |
+| 22 | 模块内构造器报错指向调用方文件 | 构造器帧与执行区间切到类定义文件 | 无——旧行为是诊断错位 |
+
+### 18.2 命令行参数
+
+0.6 的脚本可通过全局变量、位置参数或入口 List 参数读取命令行参数；这三种是等价的读取方式，入口参数支持以 run/vm 读取 argv，但 native 对带参 main 会在编译期拒绝并回退 run：
+
+```mynux
+# 1) 只读全局 List
+function main {
+  echo (collections.len $args)
+}
+
+# 2) shell 风格位置参数（命令参数位置）
+function main {
+  echo "第一个参数：$1"
+  echo "全部参数：$@"
+  echo "参数个数：$#"
+}
+
+# 3) 入口函数接收
+function main args:List {
+  echo (collections.len $args)
+}
+```
+
+调用：`mynux run script.mynux a "b c"` —— `"b c"` 作为**一个**参数传入，空字符串参数也原样保留。CLI 将文件后的参数传给脚本；`main args:List` 在 run/vm 接收参数列表。native 带参 main 在编译期拒绝机器码生成并安全回退 run；run/vm/native 输出与退出码一致，已回归。
+
+### 18.3 新增标准库函数
+
+**文本**（`std.text`）：
+
+| 函数 | 说明 |
+|---|---|
+| `text.to_int s` | 文本转整数；非法输入**报错**，不静默返回 0。接受前后空格与正负号 |
+| `text.to_float s` | 文本转浮点 |
+| `text.slice s start end` | 子串，`end` 不含；负索引从末尾算；越界自动夹紧 |
+| `text.char_at s i` | 取第 i 个字符（这才是 `$s[0]` 原本应该做的事） |
+| `text.startswith s p` / `text.endswith s p` | 前后缀判断 |
+| `text.index_of s needle` | 首次出现位置，不存在返回 `-1` |
+| `text.repeat s n` | 重复 |
+| `text.pad_left s width fill` / `text.pad_right s width fill` | 补位对齐 |
+
+**文件**（`std.fs`）：
+
+| 函数 | 说明 |
+|---|---|
+| `fs.read_bytes path` | 读原始字节，返回 `Bytes`。读图片/PDF/压缩包用这个 |
+| `fs.write_bytes path bytes` | 写原始字节 |
+| `fs.remove_if_exists path` | 删除，不存在返回 false（不报错）。清理脚本用这个 |
+
+`fs.read_file` 仍然只接受 UTF-8 文本；遇到二进制会提示改用 `fs.read_bytes`。
+
+**数学与时间**：`math.to_int` / `math.to_float` / `math.pow` / `math.round` / `time.format_ms ms fmt`（`%Y-%m-%d %H:%M:%S` 风格）。
+
+### 18.4 爬虫修复记录与验收边界
+
+对抗测试中的 4 项 crawl P1 已按协议修复并在 Windows/Kali workspace 实测：RFC 3986 query 继承只发生于空路径引用；307/308 保留 method/body/end-to-end headers，301/302/303 按规则转 GET；`max_body` 限解压后 bytes 并限制压缩 wire 输入；robots 连续 User-Agent 合组且按 product token/具体组选择。HTTP 本地 wire、解压炸弹、cookie、robots、编码和 redirect 测试双端通过；Linux workspace HTTPS suite 1 项显式 opt-in ignored，未经外网授权未运行 live HTTPS。
+
+按原始《核验汇总-Mynux-0.6-全量复现》记录的 P2/P3，crawler 条目最终处置如下：
+
+- P2-10 已修并双端验证：HTML parser 对 `<script>`/`<style>` 按 raw-text 处理，JS/CSS 里的伪标签不会生成节点/链接；visible text 选择排除脚本样式正文。Windows/Kali `crawl_html` 各 9/9，crawler crate 全部本地测试通过。
+- P2-11 已修：重复响应头按到达顺序聚合为 List（同名字段只有一个时仍为 Text），逐一保留多条 `Set-Cookie` 等字段；crawler 回归覆盖。
+- P2-12 已修：支持 concatenated gzip members、重复/stacked Content-Encoding 反序解码、每层 `max_body` 限流与短 zlib framing 拒绝；未知编码显式保留/拒绝，不再误报。
+- P3-01 已修：共享选择器支持 `*`；空属性名报 `Parse: empty attribute name`，不再用空结果代替语法校验。
+- P3-02 保留契约：并发 `crawl()` 按任务完成顺序聚合；需要输入种子顺序的调用方应按 URL/种子索引重排。
+
+以上条目均已闭环；HTTPS live smoke 仍为显式 opt-in ignored，不计入固定集。
+
+### 18.5 后端一致性
+
+0.5 里同一份程序在 `run`/`vm`/`native` 下可能得到不同结果。0.6 的目标是**三端一致**，最终验收（backend parity 28/28、native 37/37、AOT CLI 双端 9/9）确认下列契约生效；不支持的后端子集仍按明确边界拒绝或回退：
+
+- `vm` 的零参 `collections.list` / `collections.map` 返回空容器，不再返回函数对象。
+- `native` 不再"口头说已回退但实际退出"；不再吞掉顶层语句。
+- 报错前已产生的 stdout 在三端都**保留**（不会因为后端不同而时有时无）。
+- `--max-steps` 的报错显示你设置的预算值（原来 `native` 永远显示 10000000）。
+- **步数单位差异**：`run`/`native` 按语句与循环迭代计数，`vm` 按字节码指令计数（一轮循环约等于 8 个 vm 步）。三者预算含义不同，设置时请注意；`mynux help run|vm|native` 会写明各自默认值与单位。
+- AOT 超出代码窗口时返回 rc=2 诊断而不是 Rust panic（rc=101），且构建失败会删除旧产物，不会让 CI 误发旧二进制。
+
+### 18.6 诊断
+
+- **没有幽灵首错**：真实语法错误不再被一条指向 `function main {` 的假错误埋掉。
+- **错误码**：`check` 的诊断为每条带稳定错误码（如 `E1201`），可用 `mynux explain E1201` 查看含义与修复建议。
+- LSP 的 hover 返回**真实可运行的**签名（`function foo a:Int b:Int returns:Int`），不再是无法解析的圆括号逗号写法。
+
+### 18.7 性能
+
+详见《总体大纲》第 7 节与《详录》第 10.6 节。要点：
+- 0.6 初版：默认 `run` 在循环密集型程序上比 0.5 快 11%～35%，`native` 快约 22%（循环体环境复用、变量表换 FxHash）。
+- 最终收尾轮函数调用：`StackFrame` 改用 `Rc<str>` 并在函数/类定义时预计算帧元数据，成功调用路径不再为帧名/文件分配字符串；同机 `func-call-treewalk` 中位由 6.8871 ms 降到 **5.5282 ms（−19.7%）**，`alloc-object-treewalk` −17.4%，`treewalk-fib-loop` −9.4%。
+- `gc::should_collect` 早退、语句 span 复用、内联 observer/step 路径等降低每语句固定成本；全部不改变语言语义。Windows 与 Linux 的绝对耗时仍受宿主进程/文件系统开销影响，不承诺两端数值完全相等。
+
+### 18.8 从 0.5 迁移的检查清单
+
+1. 对目标程序运行 `mynux check` 并记录真实结果。`check` 做静态契约检查：错误级诊断使退出码为 2，`run` 也会以非零拒绝或报同语义错误；E1202/E1204 等只是警告，不改变退出码。
+2. 搜索代码里命令参数位置的裸 `true` / `false` / `null`，确认你确实想要布尔值。
+3. 搜索 `$变量[下标]`，确认它现在真的在取下标。
+4. 搜索 `(` 内出现 `>` 的地方，改成 `((...))` 或把重定向移出去。
+5. 搜索 `exit`，确认参数是 Int。
+6. 如果脚本依赖"无入口静默成功"，补一个显式 `function main {}`。
+7. 如果用了 `read`，按 18.1 第 10 条重写按行循环。
+
+另外检查两处 0.6 收尾行为：表达式双引号字符串现在会插值（见 18.1 第 18 条），以及未声明 `$name` 的 E1204 只是警告（不要依赖 check 退出码拦截拼写错误）。
+
+## 0.6.0 定版说明（2026-12-28，最终）
+
+标准库调用可以直接传入当前作用域中的裸变量名，例如 `collections.len items`。外部命令仍保留命令行文字参数规则。响应 `headers` 中只有一个同名字段时值是 Text，同名字段重复时值是按到达顺序排列的 List，适用于 `Set-Cookie` 等字段。Windows 命令路径可以使用 `sub\tool.exe` 或引号包裹的路径，花括号插值支持 `${items[0]}` 与链式 `${m[0][1]}`，表达式双引号字符串也共享这套插值；函数调用支持 `f(1, 2)`。模块/导入名段支持连字符包名（`import demo-core.core`，vendor 子模块声明短名即接受）；泛型调用的类型实参个数不符时 run/vm 与 check 一致拒绝（rc=2）；模块内函数与构造器报错时错误位置与栈帧归因到定义文件。
+
+0.6.0 已定版：源码优化、双端全量验收（Windows workspace 763/0 + 固定集 211/0/0；Kali workspace 全量 + 固定集 211/0/0）、发布包（Windows ZIP/Setup.exe，Linux tar.gz/Setup.run/.deb）与隔离安装/卸载闭环均已完成。最终源码提交由 tag `0.6.0` 指向，发布物与 SHA256 清单在 `D:\engineering\releases\0.6.0-final` 和 `D:\engineering\0.6`；最终收尾修复与性能证据见《详录》B.6 与 10.6 节。

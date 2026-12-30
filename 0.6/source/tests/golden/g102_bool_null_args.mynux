@@ -1,0 +1,9 @@
+import std.collections
+import std.json
+
+function main {
+    echo true false null
+    echo (collections.map "n" 123 "b" true)
+    echo (collections.map "k" false)
+    echo (json.stringify (collections.map "a" null))
+}

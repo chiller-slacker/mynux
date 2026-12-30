@@ -1,0 +1,22 @@
+# 0.6 math 转换/幂/四舍五入与 time.format_ms：三后端逐字节一致。
+# 时间格式化只用固定毫秒值，不读系统时钟，保证确定性。
+import std.math
+import std.time
+
+function main {
+    echo "pow-int:" (math.pow 2 10)
+    echo "pow-zero:" (math.pow 7 0)
+    echo "pow-float:" (math.pow 9.0 0.5)
+    echo "pow-mixed:" (math.pow 2 3.0)
+    echo "round-half-up:" (math.round 2.5)
+    echo "round-half-down:" (math.round -2.5)
+    echo "round-int:" (math.round 7)
+    echo "to_float:" (math.to_float 7)
+    echo "to_int:" (math.to_int 3.9)
+    echo "to_int-neg:" (math.to_int -3.9)
+    echo "fmt:" (time.format_ms 1582979696789 "%Y-%m-%d %H:%M:%S")
+    echo "fmt-ms:" (time.format_ms 1582979696789 "%f")
+    echo "fmt-epoch:" (time.format_ms 0 "%Y-%m-%d")
+    echo "fmt-pct:" (time.format_ms 0 "%%")
+    return 0
+}

@@ -1,0 +1,20 @@
+# 0.6 argv：脚本参数在 run/vm/native 三后端语义完全一致。
+#
+# g70_argv_params.args 提供三个脚本参数：alpha / "two words" / 3
+# （`g70_argv_params.args` 一行一个参数，第二个参数带空格用于验证原样透传，
+# 不会被再次拆词）。`$0` 是脚本路径，随调用路径变化，故不打印。
+# 金标准同时被 tests/vm 与 tests/native 目录下的同名脚本复用（见 g70_*.mynux
+# 的软链说明），因此三后端输出必须逐字节相同。
+import std.collections
+
+function main {
+    echo "count:" $#
+    echo "one:[" $1 "]"
+    echo "two:[" $2 "]"
+    echo "three:[" $3 "]"
+    echo "nine:[" $9 "]"
+    echo "all:" $@
+    echo "args:" $args
+    echo "args-len:" (collections.len $args)
+    return 0
+}

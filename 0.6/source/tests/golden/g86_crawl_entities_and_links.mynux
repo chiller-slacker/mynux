@@ -1,0 +1,17 @@
+import std.crawl
+import std.collections
+
+function main {
+    let html "<a href='/a?x=1&amp;y=2'>A</a><a href='https://other.test/p'>B</a><a href='#frag'>C</a><a href='javascript:void(0)'>D</a><a href='mailto:x@y'>E</a><img src='/img.png'><link rel='stylesheet' href='/s.css'><link rel='canonical' href='/canon'>"
+    echo "links:" (crawl.links "$html" "http://site.test/dir/page")
+    echo "count:" (collections.len (crawl.links "$html" "http://site.test/"))
+
+    # base 非法时返回空列表，不抛错
+    echo "bad-base:" (crawl.links "$html" "not-a-url")
+
+    let dup "<a href='/x'>1</a><a href='/x'>2</a><a href='/y'>3</a>"
+    echo "dedup:" (crawl.links "$dup" "http://site.test/")
+
+    let relative "<a href='../up'>u</a><a href='./same'>s</a><a href='?q=1'>q</a>"
+    echo "relative:" (crawl.links "$relative" "http://site.test/a/b/c")
+}

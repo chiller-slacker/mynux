@@ -1,0 +1,1 @@
+printf '<%s>\n' red type blue extends green enum

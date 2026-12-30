@@ -3,7 +3,7 @@ Mynux：把 Linux 命令直接写进代码里的小语言
 
 先把仓库格局说清楚
 ------------------
-这个仓库是 Mynux 唯一的官方仓库，一次放了三个版本，能一路看出 0.3 → 0.4 → 0.5 怎么长大的：
+这个仓库是 Mynux 唯一的官方仓库，一次放了四个版本，能一路看出 0.3 → 0.4 → 0.5 → 0.6 怎么长大的：
 
   0.3/source/    0.3.0 的完整源码（12 个 crate）
   0.3/release/   0.3.0 的发布包：Mynux-0.3-Windows.zip、Mynux-0.3-Linux.tar.gz、SHA256SUMS.txt
@@ -14,7 +14,10 @@ Mynux：把 Linux 命令直接写进代码里的小语言
   0.5/source/    0.5.0 的完整源码（16 个 crate）
   0.5/release/   0.5.0 的发布包：Mynux-0.5.0-Windows.zip、Mynux-0.5.0-Linux.tar.gz、SHA256SUMS.txt
 
-三个版本在 GitHub Releases 里也各有一份（v0.3.0、v0.4.0、v0.5.0），
+  0.6/source/    0.6.0 的完整源码（16 个 crate）
+  0.6/release/   0.6.0 的发布包：Mynux-0.6.0-Windows.zip、Mynux-0.6.0-Linux.tar.gz、SHA256SUMS.txt
+
+四个版本在 GitHub Releases 里也各有一份（v0.3.0、v0.4.0、v0.5.0、v0.6.0），
 0.x/release 里的文件和 Release 附件是同一份，校验值看各自的 SHA256SUMS.txt。
 
 仓库根上还有：
@@ -22,14 +25,14 @@ Mynux：把 Linux 命令直接写进代码里的小语言
   使用说明.txt                            你正在看的这份
   LICENSE                                 GPL-3.0 全文（软件/源码/发布包用）
   LICENSE-DOCS                            文档许可说明：CC BY 4.0（附法律全文）
-  docs/Mynux语言用户与AI使用指南.md       全仓库唯一的一份文档（0.5.0 配套版）
+  docs/Mynux语言用户与AI使用指南.md       全仓库唯一的一份文档（0.6.0 配套版）
   docs/Mynux语言用户与AI使用指南.docx     同一份指南的 Word 版
 
-注意：指南全仓库只留了这一份，是 0.5 配套的，0.3 和 0.4 不再各放一份；
-每版包里也没重复塞指南。0.3、0.4 少了什么、多了什么，看下面“三个版本怎么变过来的”。
+注意：指南全仓库只留了这一份，是 0.6 配套的，0.3、0.4、0.5 不再各放一份；
+每版包里也没重复塞指南。各版本少了什么、多了什么，看下面“四个版本怎么变过来的”。
 
 
-三个版本怎么变过来的
+四个版本怎么变过来的
 --------------------
 0.3.0：最早的完整版。能写变量、函数、闭包、类/继承/接口/枚举、控制流、异常、模块；
        能直接写 ls、grep、cat、管道、重定向、通配符、后台任务这些 Linux 命令；
@@ -55,11 +58,17 @@ Mynux：把 Linux 命令直接写进代码里的小语言
        run / vm / native 都能加 --max-steps N；
        Rust 工程 16 个 crate；固定集成测试 150 项全过。
 
+0.6.0：集中修缺陷和加固。按四路独立测试查出的约 80 条缺陷集中清零，
+       覆盖命令层、语法、模块、VM/native、异常、GC、爬虫、诊断和双端差异；
+       强调不静默算错、后端同规则；优化了 StackFrame 函数调用性能（Rc<str>）；
+       发布门禁、Source 洁净和 Linux glibc 2.35 兼容也更严了；
+       Rust 工程仍为 16 个 crate；固定集成测试涨到 211 项，全过（0 失败、0 跳过）。
+
 
 每个目录里到底有什么
 --------------------
 0.x/source/ 是这一版的完整源码：crates/、app/、examples/、tests/、benchmarks/、
-independent-tests/（用例和生成/运行脚本）、installer/（0.4、0.5）、构建脚本
+independent-tests/（用例和生成/运行脚本）、installer/（0.4、0.5、0.6）、构建脚本
 build-windows.ps1 / build-linux.sh、打包脚本、Cargo 配置这些都在。
 只去过这几样东西：
   - 文档（各版原来的 README、使用说明、docs 里的一堆设计/教程/交接文档）
@@ -78,15 +87,16 @@ bin/posix 下 BusyBox 的 LICENSE-BusyBox.txt、SOURCE-BusyBox.txt 是第三方�
   Mynux-Setup-0.5.0.exe（0.5 的 Windows 安装器）
   Mynux-Setup-0.5.0.run（0.5 的 Linux 一键安装）
   mynux_0.5.0_amd64.deb（0.5 的 Debian 包）
-这几个安装程序里面塞了 4 个 docx 文档，不重新编译剥不掉，所以没放进仓库也没放 Release。
-直接用上面的 zip / tar.gz 就行；0.5 和 0.4 的 Linux tar.gz 里自带了 install.sh / uninstall.sh，
+  Mynux-Setup-0.6.0.exe / .run、mynux_0.6.0_amd64.deb（0.6 的安装程序）
+这些安装程序里都内嵌了多份正文 docx 文档，不重新编译剥不掉，所以没放进仓库也没放 Release。
+直接用上面的 zip / tar.gz 就行；0.4、0.5、0.6 的 Linux tar.gz 里自带了 install.sh / uninstall.sh，
 想装到本机就在解压后的目录里跑：
-  ./installer/linux/install.sh --release ../Mynux-0.5.0-Linux.tar.gz
+  ./installer/linux/install.sh --release ../Mynux-0.6.0-Linux.tar.gz
 
 
 怎么下、怎么跑
 --------------
-Windows（0.3、0.4、0.5 都一样）：
+Windows（0.3、0.4、0.5、0.6 都一样）：
   下对应版本的 Mynux-*-Windows.zip（在 0.x/release 里，或者 Releases 里）。
   整个目录一起解压，别只拿一个 exe，bin\posix 要跟着。然后：
     .\mynux.cmd --version
@@ -95,12 +105,12 @@ Windows（0.3、0.4、0.5 都一样）：
 
 Linux（x86_64）：
   下对应的 Mynux-*-Linux.tar.gz，解压：
-    cd Mynux-0.5.0-Linux
+    cd Mynux-0.6.0-Linux
     ./mynux --version
     ./mynux run examples/hello.mynux
 
 想从源码编，需要装 Rust（2021 edition）：
-  cd 0.5/source          （0.4/source、0.3/source 同理）
+  cd 0.6/source          （0.5/source、0.4/source、0.3/source 同理）
   cargo build --release --workspace
   cargo test --workspace
   Windows 用 .\build-windows.ps1，Linux 用 sh ./build-linux.sh。
@@ -134,11 +144,11 @@ Linux（x86_64）：
 关于 docs 里那份使用指南
 ------------------------
 全仓库只放一份文档：《Mynux 语言用户与 AI 使用指南》（md 和 docx 各一份），
-配套的是 0.5.0，原样没改。它从安装、第一个程序讲起，一路到控制流、函数、模块、
-命令层、错误处理、调试、面向对象、标准库、测试和工程化、三种后端；第 17 章专门讲
-0.5 新加的东西和各后端的边界，最后还有给 AI 写代码用的规范和附录速查表。
-前 16 章的示例在 0.4.0 上也兼容；0.3 没有 native 后端、tests/native、std 里的
-math/time/random 这些 0.4 才有的东西，实际以 0.3 的源码和包为准。
+配套的是 0.6.0，原样没改。它从安装、第一个程序讲起，一路到控制流、函数、模块、
+命令层、错误处理、调试、面向对象、标准库、测试和工程化、三种后端；第 17 章讲
+0.5 新加的东西和各后端的边界，第 18 章讲 0.6.0 加固与验证状态，最后还有给 AI 写代码用的规范和附录。
+正文 1–16 章以 0.4.0 稳定回退线的基础语法为主；0.3 没有 native 后端、tests/native、std 里的
+math/time/random 这些 0.4 才有的东西，实际以各版本自己的源码和包为准。
 仓库里没有别的设计文档、教程、测试报告或进度记录。
 
 
@@ -152,7 +162,7 @@ echo $x 输出是空的
   看看 x 前面有没有 let 过、名字拼错没有。顺带一提，echo x 只会打出字母 x。
 
 mynux check 过了，跑起来还报错
-  check 只查词法、语法和名字（0.5 加 --strict-borrow 才多查几项借用规则），不是完整
+  check 只查词法、语法和名字（0.5 起加 --strict-borrow 才多查几项借用规则），不是完整
   类型检查，运行时才出的错它看不出来。
 
 命令找不到
@@ -182,7 +192,7 @@ pkg 提示连不上 https 仓库（0.5）
 ----
 三个版本的软件和文档都用标准开放许可，统一说明一下：
 
-  软件、源码和发布包（0.3、0.4、0.5 及以后都算）：GNU General Public License v3.0，
+  软件、源码和发布包（0.3、0.4、0.5、0.6 及以后都算）：GNU General Public License v3.0，
   也就是 GPL-3.0。mynux.exe、mynux 本体、标准库、命令行工具、源码、安装脚本、
   各版本发布包都包括在内。完整条款在根目录的 LICENSE 文件里；仓库里每版的源码和
   发布包就是对应的源代码与二进制。
@@ -193,4 +203,4 @@ pkg 提示连不上 https 仓库（0.5）
   附上许可链接并注明有没有改过。详见根目录的 LICENSE-DOCS。
 
   以前版本 Release 说明里如果还留着旧的许可写法（比如“只发布成品”之类），
-  一律以仓库里的 LICENSE 和 LICENSE-DOCS 为准；三个版本统一适用这两份许可。
+  一律以仓库里的 LICENSE 和 LICENSE-DOCS 为准；四个版本统一适用这两份许可。

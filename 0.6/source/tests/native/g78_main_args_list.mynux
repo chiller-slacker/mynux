@@ -1,0 +1,14 @@
+# 0.6 入口 main 接收脚本参数：`function main argv:List` 的形参就是脚本参数
+# 列表（与只读全局 `args` 同一份数据）。三后端一致。
+import std.collections
+
+function main argv:List returns:Int {
+    echo "main-argc:" (collections.len $argv)
+    echo "main-args:" $argv
+    echo "global-args:" $args
+    echo "count:" $#
+    for a in argv {
+        echo "item:" $a
+    }
+    return 0
+}

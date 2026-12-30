@@ -1,0 +1,5 @@
+import std.regex
+
+function main {
+    echo (regex.no_such_fn "a")
+}

@@ -1,0 +1,15 @@
+# 零参数 std 容器构造：`collections.list` / `collections.map` 不带参数时
+# 必须产出空容器，而不是一个 Native 函数句柄。三后端结果必须一致。
+import std.collections
+let xs collections.list
+collections.push $xs 10
+collections.push $xs 20
+echo "xs" $xs
+let ys (collections.list)
+collections.push $ys 1
+echo "ys" $ys
+let m collections.map
+collections.set $m "k" 7
+echo "m" $m
+let one collections.list 1
+echo "one" $one

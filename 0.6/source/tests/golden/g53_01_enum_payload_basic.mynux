@@ -1,0 +1,17 @@
+enum Result { Ok(v) Err(msg) }
+
+function main {
+    let a Result.Ok(42)
+    let b Result.Err("boom")
+    echo $a
+    echo $b
+    match a {
+        case Result.Ok(n) { echo "got:" $n }
+        case Result.Err(m) { echo "err:" $m }
+    }
+    match b {
+        case Result.Ok(n) { echo "got:" $n }
+        case Result.Err(m) { echo "err:" $m }
+    }
+    echo "eq:" (a == Result.Ok(42)) (a == Result.Err("x"))
+}

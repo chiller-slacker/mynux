@@ -1,0 +1,9 @@
+function even n:Int returns:Bool {
+    if n == 0 { return true }
+    return (odd (n - 1))
+}
+function odd n:Int returns:Bool {
+    if n == 0 { return false }
+    return (even (n - 1))
+}
+function main { echo (even 10) }

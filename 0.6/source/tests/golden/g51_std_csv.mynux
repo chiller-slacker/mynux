@@ -1,0 +1,37 @@
+import std.csv
+import std.collections
+
+function main {
+    let rows csv.parse "a,b,c"
+    echo "parse:" $rows
+
+    let quoted csv.parse "\"x,y\",\"she said \"\"hi\"\"\""
+    echo "quoted:" $quoted
+
+    echo "empty:" (csv.parse "")
+
+    let back csv.stringify $rows
+    echo "stringify:" $back
+
+    let nums collections.list 1 2
+    try {
+        echo (csv.stringify $nums)
+    } catch e {
+        echo "err-row-type:" $e.message
+    }
+    try {
+        echo (csv.stringify 42)
+    } catch e {
+        echo "err-top-type:" $e.message
+    }
+    try {
+        echo (csv.parse "\"abc,def")
+    } catch e {
+        echo "err-unclosed:" $e.message
+    }
+    try {
+        echo (csv.parse "ab\"cd\"ef,g")
+    } catch e {
+        echo "err-garbage:" $e.message
+    }
+}

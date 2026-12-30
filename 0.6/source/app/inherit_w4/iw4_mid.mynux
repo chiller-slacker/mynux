@@ -1,0 +1,10 @@
+module app.inherit_w4.iw4_mid
+
+import app.inherit_w4.iw4_grand
+
+pub class Mid extends iw4_grand.Grand {
+    method greet returns:Text {
+        let up (super.greet)
+        return "mid:" + up
+    }
+}

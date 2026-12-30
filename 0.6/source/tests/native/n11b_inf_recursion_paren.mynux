@@ -1,0 +1,8 @@
+function f returns:Int {
+    return (f)
+}
+
+function main {
+    f
+    return 0
+}

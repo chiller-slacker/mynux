@@ -1,0 +1,37 @@
+# 0.6 错误路径：非法输入必须抛清晰的错误（不静默变 0），单元测试级别的
+# 断言放在 mynux-std 的 #[test] 里；这里用 try/catch 验证运行期可见的错误文本
+# 与 try/catch 可捕获性，三后端输出一致。
+import std.text
+import std.math
+
+function main {
+    try {
+        let v text.to_int "12a"
+        echo "bad-int-should-not-print:" $v
+    } catch e {
+        echo "bad-int-caught"
+        echo "bad-int-msg:" $e.message
+    }
+    try {
+        let v text.to_int ""
+        echo "empty-int-should-not-print:" $v
+    } catch e {
+        echo "empty-int-caught"
+    }
+    try {
+        let v text.to_float "abc"
+        echo "bad-float-should-not-print:" $v
+    } catch e {
+        echo "bad-float-caught"
+    }
+    try {
+        let v math.pow 2 -1
+        echo "neg-pow-should-not-print:" $v
+    } catch e {
+        echo "neg-pow-caught"
+        echo "neg-pow-msg:" $e.message
+    }
+    # Bytes 必须是合法 UTF-8 才能走文本入口
+    echo "still-alive"
+    return 0
+}

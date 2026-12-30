@@ -1,0 +1,17 @@
+# 0.6 字符串插值与拼接在命令参数位置：`"1=$1"`、`"n=$n"`、`"$a/$b"` 都要
+# 拼成单个 argv 元素（0.5 的 VM 在这里报"暂不支持复杂参数拼接"）。
+import std.collections
+
+function main {
+    let n 5
+    let a "aa"
+    let b "bb"
+    echo "n=$n"
+    echo "1=$1"
+    echo "p:$args"
+    echo "$a/$b-x"
+    echo "[$1][$2]"
+    echo "only:$#"
+    echo "mix:$a" "-mid-" "$b"
+    return 0
+}

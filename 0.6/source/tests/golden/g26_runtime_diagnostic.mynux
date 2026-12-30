@@ -1,0 +1,9 @@
+function inner {
+    let bad 1 + "x"
+}
+function outer {
+    inner
+}
+function main {
+    outer
+}

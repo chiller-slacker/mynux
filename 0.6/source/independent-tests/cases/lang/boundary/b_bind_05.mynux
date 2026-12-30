@@ -1,0 +1,10 @@
+class Half {
+    field x Int
+    constructor x:Int {
+        set self.x x
+    }
+}
+function main {
+    let h Half 1
+    echo $h.y
+}

@@ -1,0 +1,13 @@
+title: T & C
+description: A & B
+canonical: /c
+entities: a & b <c> A
+allow-about: true
+block-admin: false
+allow-sub: true
+child: ["A", "B", "C"]
+nth2: ["B"]
+not: ["A", "B"]
+union: ["A", "C"]
+hrefs: ["tel:123", "mailto:x@y.com", "/page"]
+links: ["http://127.0.0.1:8080/page"]

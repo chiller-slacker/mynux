@@ -1,0 +1,7 @@
+monotonic: true
+reproducible: true
+seq: 45 98 6
+in-range: true
+err-random-range: random.rand_int 下界 9 大于上界 2
+err-sleep: time.sleep_ms 休眠毫秒数不能为负数: -5
+err-from_bool: TypeError: text.from_bool 需要 Bool，实际为 Int

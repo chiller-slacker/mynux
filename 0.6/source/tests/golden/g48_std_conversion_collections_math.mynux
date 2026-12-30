@@ -1,0 +1,76 @@
+import std.text
+import std.collections
+import std.math
+
+function main {
+    # 类型转换：严格参数类型，返回 Text
+    let t true
+    let f false
+    echo "from_int:" (text.from_int 42)
+    echo "from_int_neg:" (text.from_int (-17))
+    echo "from_float:" (text.from_float 2.5)
+    echo "from_bool_t:" (text.from_bool $t)
+    echo "from_bool_f:" (text.from_bool $f)
+
+    # 排序：整数，返回新列表，原列表不变
+    let nums collections.list 3 1 4 1 5 9 2 6
+    let srt collections.sort $nums
+    echo "sort-nums:" $srt
+    echo "nums-unchanged:" $nums
+
+    # 排序：文本
+    let words collections.list "banana" "apple" "cherry" "apple"
+    let wsort collections.sort $words
+    echo "sort-words:" $wsort
+    echo "words-unchanged:" $words
+
+    # 反转
+    echo "reverse:" (collections.reverse $nums)
+
+    # 切片：起点含、终点不含
+    echo "slice:" (collections.slice $nums 2 5)
+    echo "slice-all:" (collections.slice $nums 0 8)
+    echo "slice-empty:" (collections.slice $nums 3 3)
+
+    # 数学
+    echo "abs-int:" (math.abs (-12))
+    echo "abs-pos:" (math.abs 12)
+    echo "abs-float:" (math.abs (-3.5))
+    echo "max-int:" (math.max 3 9)
+    echo "min-int:" (math.min 3 9)
+    echo "max-float:" (math.max 1.5 2.5)
+    echo "sqrt-16:" (math.sqrt 16)
+    echo "sqrt-quarter:" (math.sqrt 0.25)
+    echo "floor-3.7:" (math.floor 3.7)
+    echo "floor-neg:" (math.floor (-3.2))
+    echo "floor-int:" (math.floor 7)
+
+    # 类型错误（被 catch，消息可读，退出码仍为 0）
+    try {
+        echo (text.from_int 2.5)
+    } catch e {
+        echo "err-from_int:" $e.message
+    }
+    try {
+        echo (collections.sort (collections.list 1 "a"))
+    } catch e {
+        echo "err-sort-mixed:" $e.message
+    }
+    let b1 true
+    let b2 false
+    try {
+        echo (collections.sort (collections.list $b1 $b2))
+    } catch e {
+        echo "err-sort-bool:" $e.message
+    }
+    try {
+        echo (math.sqrt (-4))
+    } catch e {
+        echo "err-sqrt-neg:" $e.message
+    }
+    try {
+        echo (collections.slice $nums 3 99)
+    } catch e {
+        echo "err-slice:" $e.message
+    }
+}

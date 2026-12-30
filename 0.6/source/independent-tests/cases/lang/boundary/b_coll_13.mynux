@@ -1,0 +1,4 @@
+function main {
+    let l collections.list 1 2
+    echo (l.keys)
+}

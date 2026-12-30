@@ -1,0 +1,20 @@
+# and / or 短路语义：三后端与 AOT 制品都必须一致。
+function main {
+  let a 1
+  let b 2
+  if a < b and b > 0 {
+    echo "and-yes"
+  }
+  if a > b or b > 0 {
+    echo "or-yes"
+  }
+  if a > b and b > 0 {
+    echo "WRONG"
+  } else {
+    echo "and-no"
+  }
+  # 右侧不应被求值：or 左侧已为真
+  if true or (a / 0) > 1 {
+    echo "shortcircuit-ok"
+  }
+}

@@ -1,0 +1,13 @@
+function main {
+    let i 1
+    let acc 0
+    while i <= 3 {
+        let j 1
+        while j <= 3 {
+            set acc acc + i * j
+            set j j + 1
+        }
+        set i i + 1
+    }
+    echo "acc:" $acc
+}

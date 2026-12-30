@@ -1,0 +1,4 @@
+function main returns:Bool {
+    echo "main-returns-bool"
+    return true
+}

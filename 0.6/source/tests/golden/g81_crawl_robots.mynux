@@ -1,0 +1,20 @@
+import std.crawl
+
+function main {
+    let r "User-agent: *\nDisallow: /*.pdf$\nDisallow: /admin\nAllow: /admin/public\nCrawl-delay: 4\n"
+    echo "pdf-root:" (crawl.robots_allowed "$r" "bot" "/a.pdf")
+    echo "pdf-nested:" (crawl.robots_allowed "$r" "bot" "/deep/dir/b.pdf")
+    echo "pdf-query:" (crawl.robots_allowed "$r" "bot" "/a.pdf?x=1")
+    echo "pdf-suffix:" (crawl.robots_allowed "$r" "bot" "/a.pdf.html")
+    echo "admin:" (crawl.robots_allowed "$r" "bot" "/admin")
+    echo "admin-sub:" (crawl.robots_allowed "$r" "bot" "/admin/public")
+    echo "other:" (crawl.robots_allowed "$r" "bot" "/")
+
+    let specific "User-agent: mybot\nDisallow: /mine\n\nUser-agent: *\nDisallow: /all\n"
+    echo "mybot-mine:" (crawl.robots_allowed "$specific" "mybot" "/mine")
+    echo "mybot-all:" (crawl.robots_allowed "$specific" "mybot" "/all")
+    echo "other-all:" (crawl.robots_allowed "$specific" "other" "/all")
+    echo "other-mine:" (crawl.robots_allowed "$specific" "other" "/mine")
+
+    echo "empty:" (crawl.robots_allowed "" "bot" "/anything")
+}

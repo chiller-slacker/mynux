@@ -1,0 +1,20 @@
+ok: false
+status: null
+kind: network
+has-error: true
+text-empty: 
+bytes-len: 0
+links: []
+charset: utf-8
+unsupported: null
+title: null
+description: null
+cookies: []
+key-count: 14
+has-bytes: true
+has-charset: true
+has-unsupported: true
+has-cookies: true
+has-description: true
+head-ok: false kind: network
+invalid-kind: invalid_url

@@ -1,0 +1,5 @@
+import std.math
+
+function main {
+    echo (math.sqrt (-4))
+}

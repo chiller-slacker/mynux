@@ -1,0 +1,15 @@
+import app.inherit_w4.iw4_base
+
+class Sub extends iw4_base.Base {
+    method describe returns:Text {
+        let up (super.describe)
+        return "sub:" + up
+    }
+}
+
+function main {
+    let s Sub 3 "x"
+    echo (s.describe)
+    echo (s.bump 4)
+    return 0
+}

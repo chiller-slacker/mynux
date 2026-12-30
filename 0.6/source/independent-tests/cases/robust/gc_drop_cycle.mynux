@@ -1,0 +1,13 @@
+function main {
+    let a collections.list 1
+    collections.push $a $a
+    let b collections.map "self" $a
+    set a null
+    set b null
+    let i 0
+    while i < 5000 {
+        let t collections.list i
+        set i i + 1
+    }
+    echo "dropped-cycle-done"
+}

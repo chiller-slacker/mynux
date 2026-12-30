@@ -1,0 +1,19 @@
+# WP-FE: 点号模块路径父类（`extends utils.Base` / `extends app.utils.Base`）。
+# check 应通过（rc=0）：父类在外部模块内，前端不扁平化、不报“未定义基类”。
+class Dog extends utils.Base {
+    field name Text
+    constructor name:Text {
+        set self.name name
+    }
+    method describe returns:Text {
+        return self.name
+    }
+}
+
+class Puppy extends app.utils.Base {
+    field age Int
+}
+
+function main {
+    echo "ok"
+}

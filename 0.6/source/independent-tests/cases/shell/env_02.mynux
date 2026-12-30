@@ -1,0 +1,1 @@
+ZZ_PROBE='a b' sh -c 'printf "<%s>\n" "$ZZ_PROBE"'; printf '<%s>\n' "$ZZ_PROBE"

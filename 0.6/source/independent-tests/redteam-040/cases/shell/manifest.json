@@ -1,0 +1,114 @@
+[
+  {
+    "id": "sh_q_01",
+    "group": "shell",
+    "category": "quotes-argv",
+    "ref": "printf '%s\\n' \"a b\" 'c d' plain\n",
+    "note": "引号 argv 零改写",
+    "env_diff": false
+  },
+  {
+    "id": "sh_q_02",
+    "group": "shell",
+    "category": "quotes-argv",
+    "ref": "printf '<%s>\\n' a\"\"b '' x a${UNSET_VAR_X}b\n",
+    "note": "空串拼接 / 未定义变量为空",
+    "env_diff": false
+  },
+  {
+    "id": "sh_var_01",
+    "group": "shell",
+    "category": "variables",
+    "ref": "X=hello; echo $X\n",
+    "note": "",
+    "env_diff": false
+  },
+  {
+    "id": "sh_var_02",
+    "group": "shell",
+    "category": "variables",
+    "ref": "Y='a b'; printf '<%s>\\n' $Y \"$Y\" pre$Y.post\n",
+    "note": "",
+    "env_diff": false
+  },
+  {
+    "id": "sh_redir_01",
+    "group": "shell",
+    "category": "redirect",
+    "ref": "printf 'one\\n' > rt40_a.txt; cat rt40_a.txt\n",
+    "note": "FD 写文件再读回",
+    "env_diff": false
+  },
+  {
+    "id": "sh_redir_02",
+    "group": "shell",
+    "category": "redirect",
+    "ref": "printf 'one\\n' > rt40_b.txt; printf 'two\\n' >> rt40_b.txt; cat rt40_b.txt\n",
+    "note": "追加重定向",
+    "env_diff": false
+  },
+  {
+    "id": "sh_redir_03",
+    "group": "shell",
+    "category": "redirect",
+    "ref": "printf 'body\\n' > rt40_c.txt; cat < rt40_c.txt\n",
+    "note": "输入重定向",
+    "env_diff": false
+  },
+  {
+    "id": "sh_redir_04",
+    "group": "shell",
+    "category": "redirect",
+    "ref": "sh -c 'echo O; echo E >&2' > rt40_d.txt 2>&1; cat rt40_d.txt\n",
+    "note": "stderr 合并到 stdout",
+    "env_diff": false
+  },
+  {
+    "id": "sh_env_01",
+    "group": "shell",
+    "category": "env-prefix",
+    "ref": "FOO=bar env | grep '^FOO='\n",
+    "note": "",
+    "env_diff": false
+  },
+  {
+    "id": "sh_env_02",
+    "group": "shell",
+    "category": "env-prefix",
+    "ref": "export BAR=z; env | grep '^BAR='\n",
+    "note": "",
+    "env_diff": false
+  },
+  {
+    "id": "sh_logic_01",
+    "group": "shell",
+    "category": "logic",
+    "ref": "true; echo $?\n",
+    "note": "",
+    "env_diff": false
+  },
+  {
+    "id": "sh_logic_02",
+    "group": "shell",
+    "category": "logic",
+    "ref": "false || echo fallback\n",
+    "note": "",
+    "env_diff": false
+  },
+  {
+    "id": "sh_opt_01",
+    "group": "shell",
+    "category": "options",
+    "ref": "test 3 -gt 2 && echo yes || echo no\n",
+    "note": "",
+    "env_diff": false
+  },
+  {
+    "id": "sh_status_01",
+    "group": "shell",
+    "category": "status",
+    "ref": "echo one; echo two\n",
+    "note": "",
+    "env_diff": false
+  }
+]

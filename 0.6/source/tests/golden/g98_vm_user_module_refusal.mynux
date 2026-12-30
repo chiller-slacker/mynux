@@ -1,0 +1,7 @@
+# 用户模块（非 std.*）VM 后端不支持：必须是**编译期**明确拒绝（rc=2），
+# 而不是运行到 import 时才报一个误导性的『未知内建模块』，更不能静默跳过。
+# 本用例走 run（树遍历）路径，能正常解析——golden 只验证 run 成功；
+# VM 的拒绝契约由 tests/vm/v38_*.mynux 覆盖。
+function main {
+  echo "run-only"
+}

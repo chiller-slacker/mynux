@@ -1,0 +1,16 @@
+# P-02 边界：顺序多条语句，固定步数内完成，不出现退化变慢。
+echo one
+echo two
+echo three
+echo four
+echo five
+echo six
+echo seven
+echo eight
+echo nine
+echo ten
+echo eleven
+echo twelve
+echo thirteen
+echo fourteen
+echo fifteen

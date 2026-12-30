@@ -1,0 +1,9 @@
+# Wave-3 泛型负例：同类型参数推断冲突（check 诊断，rc=2）。
+# pair<T> 的两个形参都标注 T；实参一个 Int(1)、一个 Text("x")，字面量类型不一致。
+function pair<T> a:T b:T {
+    return a
+}
+
+function caller {
+    return pair(1, "x")
+}

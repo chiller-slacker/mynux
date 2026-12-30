@@ -1,0 +1,15 @@
+# 0.6 `read` 的 EOF 语义：命令的值是 Bool（true = 读到一行，false = EOF），
+# 空行是 "" + true，进程状态恒为 0，所以 `while (read line)` 在 EOF 处干净退出。
+# 金标准用 stdin=/dev/null（测试运行器固定 null stdin），因此第一次 read 就是 EOF。
+function main {
+    let more read line
+    echo "eof-value:" $more
+    echo "eof-status:" $?
+    echo "eof-line-len:" (collections.len $line)
+    echo "eof-line:[" $line "]"
+    # 显式比较 Bool：真值不做隐式转换，必须写 == false / == true
+    if more == false {
+        echo "eof-branch:empty-stdin"
+    }
+    return 0
+}

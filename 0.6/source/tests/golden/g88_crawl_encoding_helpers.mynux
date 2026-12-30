@@ -1,0 +1,15 @@
+import std.crawl
+import std.text
+
+function main {
+    # 纯逻辑：实体解码 + GBK 页面文本（Web 抓取到手即 UTF-8 文本；此处验证实体与选择器）
+    echo "entity-amp:" (crawl.entities "a &amp; b")
+    echo "entity-num:" (crawl.entities "&#20320;&#22909;")
+    echo "entity-hex:" (crawl.entities "&#x4F60;&#x597D;")
+    echo "entity-quote:" (crawl.entities "&quot;x&quot; &apos;y&apos;")
+    echo "entity-unknown-kept:" (crawl.entities "&nosuchentity;")
+    echo "plain-unchanged:" (crawl.entities "no & ampersand")
+
+    let gbk_html "<html><body><p>中文段落</p><p>second</p></body></html>"
+    echo "gbk-p:" (crawl.select "$gbk_html" "p")
+}

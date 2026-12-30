@@ -1,0 +1,5 @@
+sh -c "printf 'ERR\n' >&2" 2> err.txt
+cat err.txt
+sh -c "printf 'O\n'; printf 'E\n' >&2" > both.txt 2>&1
+wc -l < both.txt
+cat both.txt | sort

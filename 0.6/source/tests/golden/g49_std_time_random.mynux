@@ -1,0 +1,43 @@
+import std.time
+import std.random
+import std.text
+
+function main {
+    let t1 time.now_ms
+    time.sleep_ms 0
+    let t2 time.now_ms
+    echo "monotonic:" (t2 >= t1)
+
+    random.seed 12345
+    let a1 random.rand_int 1 100
+    let a2 random.rand_int 1 100
+    let a3 random.rand_int 1 100
+
+    random.seed 12345
+    let b1 random.rand_int 1 100
+    let b2 random.rand_int 1 100
+    let b3 random.rand_int 1 100
+
+    echo "reproducible:" (a1 == b1 and a2 == b2 and a3 == b3)
+    echo "seq:" $a1 $a2 $a3
+
+    random.seed 7
+    let r random.rand_int 5 8
+    echo "in-range:" (r >= 5 and r <= 8)
+
+    try {
+        echo (random.rand_int 9 2)
+    } catch e {
+        echo "err-random-range:" $e.message
+    }
+    try {
+        time.sleep_ms (-5)
+    } catch e {
+        echo "err-sleep:" $e.message
+    }
+    try {
+        echo (text.from_bool 1)
+    } catch e {
+        echo "err-from_bool:" $e.message
+    }
+}

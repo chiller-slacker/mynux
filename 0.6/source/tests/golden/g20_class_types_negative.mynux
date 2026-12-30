@@ -1,0 +1,42 @@
+class User {
+    field name Text
+    constructor name:Text {
+        set self.name name
+    }
+}
+
+class Team {
+    field lead User
+    constructor lead:User {
+        set self.lead lead
+    }
+    method rename name:Text returns:Text {
+        set self.lead.name name
+        return self.lead.name
+    }
+}
+
+function triple x:Int returns:Int {
+    return x * 3
+}
+
+function hello u:User returns:Text {
+    return "hi " + u.name
+}
+
+function main {
+    let u User "Ann"
+    let team Team u
+    set team.lead.name "Bob"
+    echo $team.lead.name
+    echo (hello u)
+
+    let x:User u
+    echo $x.name
+
+    echo (triple -4)
+    let t -5
+    echo (triple t)
+    echo "renamed:" (team.rename "Cara")
+    echo $u.name
+}

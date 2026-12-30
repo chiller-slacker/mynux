@@ -1,0 +1,57 @@
+[package]
+name = "mynux-package"
+version.workspace = true
+edition.workspace = true
+description = "Mynux 0.5 independent package-management engine (manifest, registry metadata, semver resolver, lockfile, reproducible install, integrity verify)"
+
+[lib]
+name = "mynux_package"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+semver = "1.0"
+# 远端注册表只读下载在本 crate 内用 std::net::TcpStream 实现最小 HTTP/1.1 GET
+# （明文 http:// 回环/本机）。未硬依赖 mynux-crawl：该 crate 当前为并发在制品，
+# 其 lib 编译错误不在本领域改动范围；待 crawl 稳定后可按 RegistrySource/Fetcher
+# 接口换回 crawl 传输。https:// 下载在本路径暂不支持（见契约文档边界）。
+
+# 集成测试与 E2E 示例按工作包约束固定在仓库根 tests/package 与 examples/package 下，
+# 这里显式登记目标路径，使 `cargo test -p mynux-package` 可以发现它们。
+[[test]]
+name = "package_resolve"
+path = "../../tests/package/resolve.rs"
+
+[[test]]
+name = "package_archive_security"
+path = "../../tests/package/archive_security.rs"
+
+[[test]]
+name = "package_install_verify"
+path = "../../tests/package/install_verify.rs"
+
+[[test]]
+name = "package_remote"
+path = "../../tests/package/remote_registry.rs"
+
+[[test]]
+name = "package_remote_secure"
+path = "../../tests/package/remote_secure.rs"
+
+[[test]]
+name = "package_vendor_e2e"
+path = "../../tests/package/vendor_e2e.rs"
+
+[[test]]
+name = "package_prune"
+path = "../../tests/package/prune.rs"
+
+[[test]]
+name = "package_prune_transitive"
+path = "../../tests/package/prune_transitive.rs"
+
+[[example]]
+name = "package_transitive_e2e"
+path = "../../examples/package/transitive.rs"

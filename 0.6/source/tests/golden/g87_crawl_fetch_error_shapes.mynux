@@ -1,0 +1,35 @@
+import std.crawl
+import std.text
+import std.collections
+
+function main {
+    # 离线：不可达地址的错误结果必须字段齐全且类型正确。
+    let r crawl.fetch "http://127.0.0.1:1/"
+    echo "ok:" $r.ok
+    echo "status:" $r.status
+    echo "kind:" $r.error_kind
+    echo "has-error:" (text.contains "$r.error" "connect")
+    echo "text-empty:" $r.text
+    echo "bytes-len:" $r.bytes.len
+    echo "links:" $r.links
+    echo "charset:" $r.charset
+    echo "unsupported:" $r.unsupported_encoding
+    echo "title:" $r.title
+    echo "description:" $r.description
+    echo "cookies:" $r.cookies
+
+    let keys collections.keys $r
+    echo "key-count:" (collections.len $keys)
+    echo "has-bytes:" (collections.has $r "bytes")
+    echo "has-charset:" (collections.has $r "charset")
+    echo "has-unsupported:" (collections.has $r "unsupported_encoding")
+    echo "has-cookies:" (collections.has $r "cookies")
+    echo "has-description:" (collections.has $r "description")
+
+    let h crawl.head "http://127.0.0.1:1/"
+    echo "head-ok:" $h.ok "kind:" $h.error_kind
+
+    # 非法 URL 归为 invalid_url
+    let bad crawl.fetch "ht!tp://bad host/"
+    echo "invalid-kind:" $bad.error_kind
+}

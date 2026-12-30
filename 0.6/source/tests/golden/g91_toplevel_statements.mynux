@@ -1,0 +1,5 @@
+# 顶层非函数语句在 run / vm / native 三后端都必须执行，不得静默丢弃。
+echo "TOP_ONLY"
+function main {
+  echo "IN_MAIN"
+}

@@ -1,0 +1,40 @@
+type Age Int
+type Years Age
+
+interface Named {
+    method name returns:Text
+}
+
+interface Speaker extends Named {
+    method speak words:Text returns:Text
+}
+
+class Animal {
+    field name Text
+    constructor name:Text {
+        set self.name name
+    }
+    method name returns:Text {
+        return self.name
+    }
+}
+
+class Dog extends Animal implements Speaker {
+    method speak words:Text returns:Text {
+        return words
+    }
+}
+
+enum Color { Red Green Blue }
+
+function describe a:Animal returns:Text {
+    return a.name
+}
+
+function main {
+    let age:Years 7
+    let d Dog "Fido"
+    echo "age:" $age "name:" (describe $d) "speak:" (d.speak "woof")
+    let c Color.Green
+    echo "enum:" $c
+}

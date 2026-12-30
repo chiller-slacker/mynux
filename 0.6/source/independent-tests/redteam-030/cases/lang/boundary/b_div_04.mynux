@@ -1,0 +1,8 @@
+function main {
+    try {
+        let x 1.0 % 0.0
+        echo $x
+    } catch e {
+        echo "float-mod-zero"
+    }
+}

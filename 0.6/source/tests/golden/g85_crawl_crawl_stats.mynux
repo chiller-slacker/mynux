@@ -1,0 +1,27 @@
+import std.crawl
+import std.collections
+import std.text
+
+function main {
+    # 指向 127.0.0.1:1 必然连接失败：可离线验证统计与错误分类。
+    let seeds (collections.list "http://127.0.0.1:1/a" "http://127.0.0.1:1/b")
+    let opts (collections.map "max_attempts" 1 "timeout_ms" 200 "max_pages" 5)
+    let stats crawl.crawl_stats $seeds $opts
+    echo "pages:" $stats.stats.pages
+    echo "errors:" $stats.stats.errors
+    echo "blocked:" $stats.stats.blocked
+    echo "records:" (collections.len $stats.records)
+
+    let one (collections.list "http://127.0.0.1:1/a")
+    let recs crawl.crawl $one $opts
+    echo "crawl-len:" (collections.len $recs)
+    let first collections.get $recs 0
+    echo "crawl-kind:" $first.error_kind
+    echo "crawl-has-error:" (text.contains "$first.error" "connect")
+
+    # max_pages 限制种子数：3 个种子 + max_pages=1 只应有 1 条记录。
+    let three (collections.list "http://127.0.0.1:1/a" "http://127.0.0.1:1/b" "http://127.0.0.1:1/c")
+    let limit (collections.map "max_attempts" 1 "timeout_ms" 200 "max_pages" 1)
+    let only crawl.crawl $three $limit
+    echo "limited:" (collections.len $only)
+}

@@ -1,0 +1,23 @@
+[package]
+name = "mynux-runtime"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mynux-ast = { workspace = true }
+mynux-parser = { workspace = true }
+mynux-resolver = { workspace = true }
+mynux-command = { workspace = true }
+mynux-std = { workspace = true }
+mynux-gc = { workspace = true }
+os_pipe = { workspace = true }
+
+# Windows console/subprocess code page handling.  `windows-sys` is already in
+# the offline lock file via mynux-crawl, so this adds no download.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_System_Console",
+] }

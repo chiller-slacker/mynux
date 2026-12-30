@@ -1,0 +1,5 @@
+import app.inherit_w4.iw4_cycle_a
+
+function main {
+    return 0
+}

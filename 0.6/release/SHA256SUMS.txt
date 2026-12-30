@@ -1,0 +1,2 @@
+cb002caea88191187a9dbe86220151e890a46ac0d13cb976870e23fa07198e35  Mynux-0.6.0-Windows.zip
+ffaa0b473a8c3e5ae64d3c81e98b0909a4de7baae9576c4f558e0407d77548bb  Mynux-0.6.0-Linux.tar.gz

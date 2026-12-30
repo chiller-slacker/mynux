@@ -1,0 +1,3 @@
+NAME=native
+export NAME
+echo "${NAME}"

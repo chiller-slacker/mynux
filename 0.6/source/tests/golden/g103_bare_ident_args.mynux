@@ -1,0 +1,22 @@
+class Animal {
+    method speak words:Text returns:Text {
+        return "animal:" + words
+    }
+}
+class Dog extends Animal {
+    method speak words:Text returns:Text {
+        let via_super (super.speak words)
+        return via_super
+    }
+}
+function plain words:Text returns:Text {
+    return "plain:" + words
+}
+function main {
+    let words "hi"
+    echo (plain words)
+    let d Dog
+    echo (d.speak words)
+    let self_dog (d.speak $words)
+    echo $self_dog
+}

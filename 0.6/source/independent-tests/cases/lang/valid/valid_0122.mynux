@@ -1,0 +1,11 @@
+function main {
+    let s "apple"
+    echo "len:" (s.len) "trim:" (s.trim) "lower:" (s.lower) "upper:" (s.upper)
+    echo "contains:" (s.contains "a") "split:" (s.split "")
+    echo "replace:" (s.replace "a" "X") "lines:" (text.lines "l1\nl2")
+    let chars s.split ""
+    echo "chars:" $chars
+    for ch in s {
+        echo "ch:" $ch
+    }
+}

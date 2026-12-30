@@ -1,0 +1,7 @@
+target/  
+.work/  
+__pycache__/  
+*.rmeta  
+chain_*.out  
+chain_*.err  
+rt40_*.txt  

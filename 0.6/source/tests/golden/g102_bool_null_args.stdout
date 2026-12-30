@@ -1,0 +1,4 @@
+true false null
+{"n": 123, "b": true}
+{"k": false}
+{"a":null}

@@ -1,0 +1,8 @@
+pages: 2
+errors: 2
+blocked: 0
+records: 2
+crawl-len: 1
+crawl-kind: network
+crawl-has-error: true
+limited: 1

@@ -1,0 +1,22 @@
+class Box<T> {
+    field value T
+    constructor value:T {
+        set self.value value
+    }
+    method get returns:T {
+        return self.value
+    }
+}
+function myid<T>(x:T) returns:T {
+    return x
+}
+function main {
+    let b Box<Int>(10)
+    echo (b.get)
+    let s Box<Text>("hi")
+    echo (s.get)
+    echo (myid<Int>(1))
+    echo (myid<Text>("t"))
+    let direct myid<Int> 123
+    echo $direct
+}

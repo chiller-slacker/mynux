@@ -1,0 +1,7 @@
+class C {
+    field x Int
+}
+function main {
+    let c C
+    echo $c.x
+}

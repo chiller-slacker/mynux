@@ -1,0 +1,6 @@
+main-argc: 2
+main-args: ["one", "two three"]
+global-args: ["one", "two three"]
+count: 2
+item: one
+item: two three

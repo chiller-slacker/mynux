@@ -1,0 +1,16 @@
+import app.inherit_w4.iw4_mid
+
+class Child extends iw4_mid.Mid {
+    method greet returns:Text {
+        let up (super.greet)
+        set self.n (self.n + 10)
+        return "child:" + up
+    }
+}
+
+function main {
+    let c Child "w" 5
+    echo (c.greet)
+    echo (c.bump 2)
+    return 0
+}

@@ -1,0 +1,7 @@
+bad-int-caught
+bad-int-msg: text.to_int 无法把 '12a' 解析为 Int（只接受十进制整数，可带 +/- 号）
+empty-int-caught
+bad-float-caught
+neg-pow-caught
+neg-pow-msg: math.pow 整数指数不能为负数: -1（需要小数幂请先 math.to_float）
+still-alive

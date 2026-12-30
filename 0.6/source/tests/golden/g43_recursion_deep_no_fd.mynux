@@ -1,0 +1,10 @@
+function deep n:Int returns:Int {
+    if n == 0 {
+        return 0
+    }
+    return (deep (n - 1)) + 1
+}
+
+function main {
+    echo (deep 300)
+}

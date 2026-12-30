@@ -1,0 +1,11 @@
+function mk base:Int {
+    function inner n:Int returns:Int {
+        return base + n
+    }
+    return inner
+}
+
+function main {
+    let f mk 5
+    echo (f 3)
+}

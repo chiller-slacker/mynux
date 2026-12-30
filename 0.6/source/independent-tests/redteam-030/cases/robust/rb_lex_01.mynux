@@ -1,0 +1,1 @@
+echo foo#bar; echo a\#b; echo yes # comment

@@ -1,0 +1,10 @@
+function sumTo n:Int returns:Int {
+    if n == 0 {
+        return 0
+    }
+    return n + (sumTo (n - 1))
+}
+
+function main {
+    echo "sum12:" (sumTo 12)
+}

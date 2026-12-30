@@ -1,0 +1,7 @@
+2
+cap: alpha
+beta
+run: 1
+stderr-lines: 1
+ok: 0
+caught-code: 1

@@ -1,0 +1,4 @@
+function main {
+    let a collections.list 1 2
+    echo $a[5]
+}

@@ -1,0 +1,12 @@
+pdf-root: false
+pdf-nested: false
+pdf-query: true
+pdf-suffix: true
+admin: false
+admin-sub: true
+other: true
+mybot-mine: false
+mybot-all: true
+other-all: false
+other-mine: true
+empty: true

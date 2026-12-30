@@ -1,0 +1,16 @@
+trim:[ a,b,,c ]
+parts: ["a", "b", "", "c"]
+parts-len: 4
+joined: a-b--c
+lower: abc
+contains: true
+lines: 2
+a: 1
+b1: null
+b2: s
+str: {"a":1,"b":[true,null,"s"],"c":2.5}
+has: true
+get: 9
+exists: true
+read: file-content
+gone: false

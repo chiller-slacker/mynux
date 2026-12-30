@@ -1,0 +1,13 @@
+startswith: true
+not-startswith: false
+endswith: true
+not-endswith: false
+index_of: 2
+index_of-miss: -1
+index_of-cn: 2
+repeat: ababab
+repeat-zero: 
+pad_left: 007
+pad_right: ab---
+pad_left-multi: ababx
+pad_right-wide: abcdef

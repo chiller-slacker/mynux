@@ -1,0 +1,14 @@
+import std.regex
+
+function main {
+    echo "is_match:" (regex.is_match "\\d+" "abc 123")
+    echo "is_match_no:" (regex.is_match "^x" "abc")
+    echo "find:" (regex.find "\\d+" "abc 123 def")
+    echo "find_none:" (regex.find "z+" "abc")
+    echo "find_all:" (regex.find_all "\\d+" "a1 b22 c333")
+    echo "captures:" (regex.captures "(\\d+)-(\\d+)" "id 42-7")
+    echo "captures_missing:" (regex.captures "(\\d+)(?:-(\\d+))?" "id 42")
+    echo "captures_none:" (regex.captures "[a-z]+" "123")
+    echo "replace:" (regex.replace "\\s+" "a  b  c" " ")
+    echo "split:" (regex.split "[;,]" "a;b,c;d")
+}

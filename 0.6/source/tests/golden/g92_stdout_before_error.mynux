@@ -1,0 +1,7 @@
+# 三后端统一策略：错误发生前已经产出的 stdout 必须刷新，不能丢弃。
+function main {
+  echo "line-one"
+  echo "line-two"
+  let z 1 / 0
+  echo "never"
+}

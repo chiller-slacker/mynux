@@ -1,0 +1,19 @@
+class Box<T> {
+    field value T
+    constructor v:T {
+        set self.value v
+    }
+    method get returns:T {
+        return self.value
+    }
+    method annotated returns:T {
+        let again:T self.value
+        return again
+    }
+}
+function main {
+    let b Box<Int>(42)
+    echo $b.get $b.annotated
+    let t Box<Text>("hi")
+    echo $t.get $t.annotated
+}

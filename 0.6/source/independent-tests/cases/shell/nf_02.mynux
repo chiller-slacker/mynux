@@ -1,0 +1,1 @@
+definitely_no_such_cmd_mynux_probe_9y | cat; echo $?

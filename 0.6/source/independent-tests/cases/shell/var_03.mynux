@@ -1,0 +1,1 @@
+ZZ_MYNUX_PROBE=hello env | grep '^ZZ_MYNUX_PROBE='

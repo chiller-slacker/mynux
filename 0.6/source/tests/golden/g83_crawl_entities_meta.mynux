@@ -1,0 +1,22 @@
+import std.crawl
+
+function main {
+    let html "<html><head><title>T &amp; &lt;C&gt;</title><meta name='description' content='D &amp; E'><link rel='canonical' href='/canon'></head><body><p>a &amp; b &#65; &#x42;</p></body></html>"
+    echo "title:" (crawl.title "$html")
+    let m crawl.meta "$html"
+    echo "meta-title:" $m.title
+    echo "meta-desc:" $m.description
+    echo "meta-canonical:" $m.canonical
+    echo "entities:" (crawl.entities "&lt;div&gt; &amp; &quot;q&quot; &#39;s&#39;")
+    echo "p:" (crawl.select "$html" "p")
+
+    let missing "<html><body><p>no meta</p></body></html>"
+    echo "no-title:" (crawl.title "$missing")
+    let m2 crawl.meta "$missing"
+    echo "no-meta:" $m2.title $m2.description $m2.canonical
+
+    # 未闭合/错配标签不应 panic，仍能提取标题
+    let messy "<html><head><title>Messy</title><body><p>one<div>two<span>three"
+    echo "messy-title:" (crawl.title "$messy")
+    echo "messy-p:" (crawl.select "$messy" "p")
+}

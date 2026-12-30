@@ -1,0 +1,282 @@
+[
+  {
+    "id": "mal_unclosed_dquote",
+    "kind": "malformed",
+    "title": "未闭合双引号",
+    "expected": "rejected",
+    "notes": "",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "mal_unclosed_squote",
+    "kind": "malformed",
+    "title": "未闭合单引号",
+    "expected": "rejected",
+    "notes": "",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "mal_unclosed_block",
+    "kind": "malformed",
+    "title": "未闭合函数块",
+    "expected": "rejected",
+    "notes": "",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "mal_unclosed_paren",
+    "kind": "malformed",
+    "title": "未闭合括号",
+    "expected": "rejected",
+    "notes": "",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "mal_half_escape",
+    "kind": "malformed",
+    "title": "串尾反斜杠转义",
+    "expected": "rejected",
+    "notes": "",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "mal_str_escape",
+    "kind": "malformed",
+    "title": "串内未知转义",
+    "expected": "ok-or-rejected",
+    "notes": "未知转义按字面保留（宽松处理），不崩溃",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "mal_deep_paren_50",
+    "kind": "malformed",
+    "title": "深嵌套括号 50",
+    "expected": "ok-or-rejected",
+    "notes": "深嵌套不应栈溢出崩溃",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "mal_deep_paren_100",
+    "kind": "malformed",
+    "title": "深嵌套括号 100",
+    "expected": "ok-or-rejected",
+    "notes": "深嵌套不应栈溢出崩溃",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "mal_deep_paren_200",
+    "kind": "malformed",
+    "title": "深嵌套括号 200",
+    "expected": "ok-or-rejected",
+    "notes": "深嵌套不应栈溢出崩溃",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "mal_deep_block_50",
+    "kind": "malformed",
+    "title": "深嵌套块 50",
+    "expected": "rejected",
+    "notes": "深嵌套不应栈溢出崩溃",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "mal_deep_block_100",
+    "kind": "malformed",
+    "title": "深嵌套块 100",
+    "expected": "rejected",
+    "notes": "深嵌套不应栈溢出崩溃",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "mal_long_ident",
+    "kind": "malformed",
+    "title": "超长标识符 20KB",
+    "expected": "ok-or-rejected",
+    "notes": "",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "mal_long_string",
+    "kind": "malformed",
+    "title": "超长字符串 20KB",
+    "expected": "ok-or-rejected",
+    "notes": "",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "mal_invalid_utf8",
+    "kind": "malformed",
+    "title": "非法 UTF-8 字节 0xFF 0xFE",
+    "expected": "rejected",
+    "notes": "读取层应拒绝非法 UTF-8",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "mal_nul",
+    "kind": "malformed",
+    "title": "源码内嵌 NUL 字节",
+    "expected": "ok-or-rejected",
+    "notes": "NUL 被剥离/宽容处理，不得崩溃",
+    "tags": [
+      "malformed"
+    ]
+  },
+  {
+    "id": "rob_rec_300",
+    "kind": "recursion",
+    "title": "线性递归 300 层",
+    "expected": "ok",
+    "notes": "限内递归应完成；Linux 低 ulimit 下可能暴露 FD 耗尽",
+    "tags": [
+      "recursion"
+    ]
+  },
+  {
+    "id": "rob_rec_600",
+    "kind": "recursion",
+    "title": "线性递归 600 层（超深度上限）",
+    "expected": "ok",
+    "notes": "超 512 深度应被捕获，不得栈溢出",
+    "tags": [
+      "recursion"
+    ]
+  },
+  {
+    "id": "rob_rec_unbounded",
+    "kind": "recursion",
+    "title": "无界递归到深度上限",
+    "expected": "ok",
+    "notes": "应在深度上限处受控报错",
+    "tags": [
+      "recursion"
+    ]
+  },
+  {
+    "id": "rob_rec_mutual",
+    "kind": "recursion",
+    "title": "互递归",
+    "expected": "ok",
+    "notes": "",
+    "tags": [
+      "recursion"
+    ]
+  },
+  {
+    "id": "gc_live_roots",
+    "kind": "gc",
+    "title": "活跃根：保留 2 万元素 List",
+    "expected": "ok",
+    "notes": "活跃根不得被误清；末尾值必须可读",
+    "tags": [
+      "gc"
+    ]
+  },
+  {
+    "id": "gc_many_maps",
+    "kind": "gc",
+    "title": "5000 个 Map 存入 List",
+    "expected": "ok",
+    "notes": "",
+    "tags": [
+      "gc"
+    ]
+  },
+  {
+    "id": "gc_drop_cycle",
+    "kind": "gc",
+    "title": "循环引用对象随后丢弃",
+    "expected": "ok",
+    "notes": "丢弃环后分配压力下不得崩溃/误清活跃值",
+    "tags": [
+      "gc"
+    ]
+  },
+  {
+    "id": "gc_closure_roots",
+    "kind": "gc",
+    "title": "闭包持有活跃根",
+    "expected": "ok",
+    "notes": "闭包捕获的根不得被误清",
+    "tags": [
+      "gc"
+    ]
+  },
+  {
+    "id": "gc_intermediate",
+    "kind": "gc",
+    "title": "大量不保留的中间分配",
+    "expected": "ok",
+    "notes": "中间值应可回收，不 OOM/不挂死",
+    "tags": [
+      "gc"
+    ]
+  },
+  {
+    "id": "rob_cyc_list",
+    "kind": "cyclic",
+    "title": "自环 List 显示与自相等",
+    "expected": "ok",
+    "notes": "",
+    "tags": [
+      "cyclic"
+    ]
+  },
+  {
+    "id": "rob_cyc_map",
+    "kind": "cyclic",
+    "title": "自环 Map 显示",
+    "expected": "ok",
+    "notes": "",
+    "tags": [
+      "cyclic"
+    ]
+  },
+  {
+    "id": "rob_cyc_object",
+    "kind": "cyclic",
+    "title": "自环 Object 显示与自相等",
+    "expected": "ok",
+    "notes": "",
+    "tags": [
+      "cyclic"
+    ]
+  },
+  {
+    "id": "rob_cyc_eq",
+    "kind": "cyclic",
+    "title": "同构环相等/不同构不等",
+    "expected": "ok",
+    "notes": "",
+    "tags": [
+      "cyclic"
+    ]
+  }
+]

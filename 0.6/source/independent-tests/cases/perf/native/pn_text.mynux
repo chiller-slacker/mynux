@@ -1,0 +1,5 @@
+function main {
+    let name "world"
+    echo "hello:" $name
+    echo "n:" 42
+}

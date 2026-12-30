@@ -1,0 +1,1 @@
+echo $(printf a; printf b); echo "pre$(printf 'y z')post"

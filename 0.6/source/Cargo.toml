@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mynux-ast",
+    "crates/mynux-lexer",
+    "crates/mynux-parser",
+    "crates/mynux-resolver",
+    "crates/mynux-command",
+    "crates/mynux-gc",
+    "crates/mynux-std",
+    "crates/mynux-runtime",
+    "crates/mynux-vm",
+    "crates/mynuxc",
+    "crates/mynux-tests",
+    "crates/mynux-bench",
+    "crates/mynux-native",
+    "crates/mynux-crawl",
+    "crates/mynux-package",
+    "crates/mynux-tools",
+]
+
+[workspace.package]
+version = "0.6.0"
+edition = "2021"
+
+[workspace.dependencies]
+mynux-ast = { path = "crates/mynux-ast" }
+mynux-lexer = { path = "crates/mynux-lexer" }
+mynux-parser = { path = "crates/mynux-parser" }
+mynux-resolver = { path = "crates/mynux-resolver" }
+mynux-command = { path = "crates/mynux-command" }
+mynux-gc = { path = "crates/mynux-gc" }
+mynux-std = { path = "crates/mynux-std" }
+mynux-runtime = { path = "crates/mynux-runtime" }
+mynux-vm = { path = "crates/mynux-vm" }
+mynux-native = { path = "crates/mynux-native" }
+mynux-crawl = { path = "crates/mynux-crawl" }
+mynux-package = { path = "crates/mynux-package" }
+mynux-tests = { path = "crates/mynux-tests" }
+os_pipe = "=1.1.5"

@@ -1,0 +1,4 @@
+ok E.Ok(21)
+double 42
+bad E.Err("nope")
+code -1

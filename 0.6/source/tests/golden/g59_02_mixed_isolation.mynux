@@ -1,0 +1,35 @@
+async function alpha v:Text returns:Text {
+    return "alpha:" + v
+}
+
+async function boom {
+    let x 1 + "oops"
+    return x
+}
+
+async function gamma v:Text returns:Text {
+    return "gamma:" + v
+}
+
+function main {
+    let a (alpha "one")
+    let b (boom)
+    let c (gamma "two")
+    let cancelled (a.cancel)
+    echo "cancel-a:" $cancelled
+    let g (await c)
+    echo $g
+    try {
+        let z (await b)
+        echo "unreachable:" $z
+    } catch e {
+        echo "boom:" $e.message
+    }
+    try {
+        let z2 (await a)
+        echo "unreachable-a:" $z2
+    } catch e {
+        echo "cancel:" $e.message
+    }
+    return 0
+}

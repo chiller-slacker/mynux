@@ -1,0 +1,19 @@
+# 循环之后的 try/catch：peephole 融合比较+跳转后 catch 目标必须正确重映射，
+# 否则展开时操作数栈被截断到错误深度（`vm: 栈下溢`）。
+function main {
+  let i 0
+  while i < 3 {
+    set i i + 1
+  }
+  try {
+    throw "boom"
+  } catch e {
+    echo "caught:" $e.message
+  }
+  try {
+    let x 1 / 0
+  } catch e {
+    echo "code" $e.code
+  }
+  echo "done"
+}

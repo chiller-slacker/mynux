@@ -1,0 +1,33 @@
+import std.text
+import std.json
+import std.fs
+import std.collections
+
+function main {
+    let s "  a,b,,c  "
+    let t text.trim $s
+    echo "trim:[" $t "]"
+    let parts t.split ","
+    echo "parts:" $parts
+    echo "parts-len:" (collections.len $parts)
+    let joined parts.join "-"
+    echo "joined:" $joined
+    echo "lower:" (text.lower "AbC")
+    echo "contains:" (text.contains "abc" "b")
+    let nl "l1\nl2\n"
+    let lines text.lines $nl
+    echo "lines:" (collections.len $lines)
+    let j json.parse "{\"a\": 1, \"b\": [true, null, \"s\"], \"c\": 2.5}"
+    echo "a:" $j.a
+    echo "b1:" (collections.get $j.b 1)
+    echo "b2:" (collections.get $j.b 2)
+    echo "str:" (json.stringify $j)
+    let m collections.map "x" 1 "y" 2
+    echo "has:" (collections.has $m "x")
+    echo "get:" (collections.get $m "z" 9)
+    fs.write_file "tests/.tmp_gold_std.txt" "file-content"
+    echo "exists:" (fs.exists "tests/.tmp_gold_std.txt")
+    echo "read:" (fs.read_file "tests/.tmp_gold_std.txt")
+    fs.remove "tests/.tmp_gold_std.txt"
+    echo "gone:" (fs.exists "tests/.tmp_gold_std.txt")
+}

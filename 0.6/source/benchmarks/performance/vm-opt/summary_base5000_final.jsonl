@@ -1,0 +1,2 @@
+﻿{"tag":"base5000_final","limit":5000,"n":90,"median_ms":5.5365,"p95_ms":6.1225,"min_ms":5.417,"max_ms":7.7645,"result":669}
+{"tag":"base5000_final","limit":5000,"n":90,"median_ms":23.8502,"p95_ms":24.8713,"min_ms":23.0095,"max_ms":25.2723,"result":669}

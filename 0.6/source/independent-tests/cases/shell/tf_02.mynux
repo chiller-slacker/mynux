@@ -1,0 +1,1 @@
+command true && printf '%s\n' t-ok; command false || printf '%s\n' f-ok

@@ -1,0 +1,7 @@
+# 错误发生点所在的 echo 行必须整行丢弃（三后端一致）；之前完整的行保留。
+function main {
+  echo "kept-1"
+  echo "kept-2"
+  let x 1 / 0
+  echo "never"
+}

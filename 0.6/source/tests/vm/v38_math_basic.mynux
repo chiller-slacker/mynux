@@ -1,0 +1,15 @@
+import std.math
+
+function main {
+    echo "abs-i:" (math.abs (-7))
+    echo "abs-f:" (math.abs (-3.5))
+    echo "max-i:" (math.max 12 7)
+    echo "min-i:" (math.min 12 7)
+    echo "max-f:" (math.max 2.5 2.75)
+    echo "min-f:" (math.min 2.5 2.75)
+    echo "sqrt-i:" (math.sqrt 9)
+    echo "sqrt-f:" (math.sqrt 2.0)
+    echo "floor-i:" (math.floor 5)
+    echo "floor-f:" (math.floor 5.9)
+    echo "floor-neg:" (math.floor (-2.3))
+}

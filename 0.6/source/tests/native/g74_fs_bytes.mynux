@@ -1,0 +1,29 @@
+# 0.6 fs 二进制读写 + 温和删除：三后端逐字节一致。
+# 写入 List[Int] 字节，逐字节读回；remove_if_exists 幂等且必须存在时返回 true。
+import std.fs
+import std.collections
+
+function main {
+    let path "tests/.tmp_g74_bytes.bin"
+    let data collections.list 72 105 0 255
+    fs.write_bytes $path $data
+    echo "exists:" (fs.exists $path)
+    let back fs.read_bytes $path
+    echo "len:" (collections.len $back)
+    echo "b0:" (collections.get $back 0)
+    echo "b2:" (collections.get $back 2)
+    echo "b3:" (collections.get $back 3)
+    # 文本入口写入 UTF-8，二进制入口按字节读回
+    fs.write_file "tests/.tmp_g74_text.txt" "AB"
+    let t fs.read_bytes "tests/.tmp_g74_text.txt"
+    echo "text-bytes:" (collections.len $t) (collections.get $t 0)
+    # 追加后再读，验证 append_file 与 read_file 的 UTF-8 严格性
+    fs.append_file "tests/.tmp_g74_text.txt" "!"
+    echo "text:" (fs.read_file "tests/.tmp_g74_text.txt")
+    # 温和删除：第一次 true，第二次 false
+    echo "rm-first:" (fs.remove_if_exists $path)
+    echo "rm-second:" (fs.remove_if_exists $path)
+    echo "rm-text:" (fs.remove_if_exists "tests/.tmp_g74_text.txt")
+    echo "gone:" (fs.exists $path)
+    return 0
+}

@@ -1,0 +1,10 @@
+function main {
+    let a collections.list 10 20 30
+    let s "hello"
+    echo $a[0] $a[2] $s[0] $s[4]
+    let i 1
+    echo $a[i]
+    echo (collections.list 7 8)[1]
+    let m collections.map "k" 1
+    echo $m[0]
+}

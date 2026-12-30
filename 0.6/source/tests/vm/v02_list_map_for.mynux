@@ -1,0 +1,32 @@
+function main {
+    let nums collections.list 1 2 3 4
+    let sum 0
+    for x in nums {
+        set sum sum + x
+    }
+    echo "for-sum:" $sum
+
+    echo "join:" (nums.join "-")
+    echo "len:" (nums.len) "first:" (nums.first) "last:" (nums.last)
+    echo "is-empty:" (nums.is_empty)
+    echo "contains:" (nums.contains 3) "get:" (nums.get 1)
+
+    let dup collections.list "b" "a" "b" "c"
+    let uniq collections.unique $dup
+    echo "unique:" $uniq
+
+    let r collections.range 1 4
+    echo "range:" $r
+
+    let m collections.map "a" 1 "b" 2
+    m.set "c" 3
+    echo "map-has:" (m.has "a") "map-get:" (m.get "b") "map-len:" (m.len)
+    echo "keys:" (m.keys) "values:" (m.values)
+    echo "dot-get:" $m.a
+
+    let m2 collections.map "k" 10
+    echo "map-get-default:" (m2.get "missing" 99)
+
+    let head collections.pop $nums
+    echo "pop:" $head "rest:" $nums
+}

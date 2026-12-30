@@ -1,0 +1,5 @@
+links: ["http://site.test/a?x=1&y=2", "https://other.test/p", "http://site.test/img.png", "http://site.test/s.css"]
+count: 4
+bad-base: []
+dedup: ["http://site.test/x", "http://site.test/y"]
+relative: ["http://site.test/a/up", "http://site.test/a/b/same", "http://site.test/a/b/c?q=1"]

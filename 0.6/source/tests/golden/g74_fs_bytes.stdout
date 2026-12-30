@@ -1,0 +1,11 @@
+exists: true
+len: 4
+b0: 72
+b2: 0
+b3: 255
+text-bytes: 2 65
+text: AB!
+rm-first: true
+rm-second: false
+rm-text: true
+gone: false

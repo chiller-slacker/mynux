@@ -1,0 +1,8 @@
+# 命令参数的多段插值（"n=$n"）在 run / vm / native 三后端必须一致。
+function main {
+  let n 5
+  let s "abc"
+  echo "n=$n"
+  echo "s=$s" "tail"
+  echo "pair=$n-$n"
+}

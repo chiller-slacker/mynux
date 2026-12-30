@@ -1,0 +1,9 @@
+title: My Page
+links: ["http://127.0.0.1:8080/x", "https://example.com/y"]
+h1: ["Hello"]
+note: ["Note text"]
+hrefs: ["/x", "https://example.com/y"]
+status: null
+ok: false
+error-kind: network
+err-selector: Parse: empty selector

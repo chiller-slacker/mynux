@@ -1,0 +1,14 @@
+to_int: 12
+to_int-neg: -7
+to_int-plus: 7
+to_float: 1.5
+to_float-int: -2.0
+slice: bc
+slice-neg: ef
+slice-head: abcde
+slice-clamp: abc
+slice-empty: 
+slice-cn: 中文
+char_at: b
+char_at-neg: c
+char_at-oob: null

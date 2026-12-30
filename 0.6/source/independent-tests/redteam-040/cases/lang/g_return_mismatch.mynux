@@ -1,0 +1,6 @@
+function bad returns:Int {
+    return "x"
+}
+function main {
+    echo (bad)
+}

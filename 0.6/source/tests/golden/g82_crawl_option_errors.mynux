@@ -1,0 +1,28 @@
+import std.crawl
+import std.collections
+import std.text
+
+function probe name opts {
+    try {
+        crawl.fetch_opts "http://127.0.0.1:1/" $opts
+        echo (text.upper "$name") "| no-error"
+    } catch e {
+        echo (text.upper "$name") "|" $e.message
+    }
+}
+
+function main {
+    probe "negative-timeout" (collections.map "timeout_ms" -1)
+    probe "wrong-type-bool" (collections.map "follow_redirects" "yes")
+    probe "wrong-type-text" (collections.map "user_agent" 42)
+    probe "redirect-out-of-range" (collections.map "max_redirects" 999)
+    probe "attempts-zero" (collections.map "max_attempts" 0)
+    probe "bad-method" (collections.map "method" "GE T")
+    probe "bad-body" (collections.map "body" (collections.map "k" 1))
+    probe "bad-headers" (collections.map "headers" (collections.map "X" (collections.list 1)))
+
+    # 合法选项不应报错。
+    let ok (collections.map "timeout_ms" 100 "max_attempts" 1 "max_redirects" 3 "body" "a=1")
+    let r crawl.fetch_opts "http://127.0.0.1:1/" $ok
+    echo "valid-ok:" $r.ok "kind:" $r.error_kind
+}

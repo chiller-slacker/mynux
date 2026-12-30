@@ -1,0 +1,13 @@
+# `read name` 在 EOF 上的新语义（0.6）：绑定该变量为一行文本，
+# 命令的值是 Bool（true = 读到一行，false = EOF），进程状态恒为 0。
+# 金标准用 stdin=/dev/null 运行，因此第一次 read 就命中 EOF。
+function main {
+    let r read line
+    echo "read-value:" $r
+    echo "read-status:" $?
+    echo "value-len:" (collections.len $line)
+    echo "value-repr:[" $line "]"
+    let x 1
+    let y x + 2
+    echo "y:" $y
+}

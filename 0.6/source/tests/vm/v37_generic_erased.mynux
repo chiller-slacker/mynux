@@ -1,0 +1,12 @@
+# g57 擦除式泛型：函数类型参数 <T> 在运行时被擦除，不产生具体类型检查。
+# 同一泛型 identity 分别实参化为 Int 与 Text，run/vm/native 三后端输出一致。
+function identity<T> x:T returns:T {
+    return x
+}
+
+function main {
+    let n identity<Int>(42)
+    echo $n
+    let t identity<Text>("hello")
+    echo $t
+}

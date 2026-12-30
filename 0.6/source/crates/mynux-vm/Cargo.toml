@@ -1,0 +1,12 @@
+[package]
+name = "mynux-vm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mynux-ast = { workspace = true }
+mynux-gc = { workspace = true }
+mynux-std = { workspace = true }
+
+[dev-dependencies]
+mynux-parser = { workspace = true }

@@ -1,0 +1,4 @@
+function main {
+    if 1 { echo "wrong" }
+    return 0
+}

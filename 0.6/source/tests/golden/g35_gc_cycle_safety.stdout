@@ -1,0 +1,3 @@
+list: [1, [...]]
+cycles-equal
+json-cycle-caught

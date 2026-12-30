@@ -1,0 +1,10 @@
+# Wave-3 泛型负例：未知类型参数（check 诊断，rc=2）。
+# 形参标注 U，而 U 既不是本声明的类型参数 T，也不是内置类型/已知类。
+function id<T> x:U returns:T {
+    return x
+}
+
+function main {
+    let r id<Int>(1)
+    echo $r
+}

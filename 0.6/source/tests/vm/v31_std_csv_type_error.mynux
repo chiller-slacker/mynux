@@ -1,0 +1,18 @@
+import std.csv
+import std.collections
+
+function main {
+    let nums collections.list 1 2
+
+    try {
+        echo (csv.stringify $nums)
+    } catch e {
+        echo "err-row-type:" $e.message
+    }
+
+    try {
+        echo (csv.stringify 42)
+    } catch e {
+        echo "err-top-type:" $e.message
+    }
+}

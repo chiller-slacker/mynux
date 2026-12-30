@@ -1,0 +1,20 @@
+function classify a:Int b:Int returns:Int {
+    if a == b {
+        return 1
+    }
+    if a != b {
+        if a > b {
+            return 2
+        }
+        if a < b {
+            return 3
+        }
+    }
+    return 0
+}
+
+function main {
+    echo (classify 4 4)
+    echo (classify 9 3)
+    echo (classify 2 8)
+}

@@ -1,0 +1,18 @@
+# 关联值枚举：构造 E.Ok(42) 与 match 的 payload 绑定 case E.Ok(n) 在
+# run / vm / native 三后端必须一致。
+enum E { Ok(v) Err(m) }
+function describe e {
+  match e {
+    case E.Ok(n) { return n * 2 }
+    case E.Err(m) { return -1 }
+    default { return -9 }
+  }
+}
+function main {
+  let ok E.Ok(21)
+  echo "ok" $ok
+  echo "double" (describe $ok)
+  let bad E.Err("nope")
+  echo "bad" $bad
+  echo "code" (describe $bad)
+}

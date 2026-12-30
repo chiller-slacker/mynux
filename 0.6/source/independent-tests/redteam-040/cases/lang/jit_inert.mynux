@@ -1,0 +1,10 @@
+const GLOBAL 42
+let TOP_LEVEL 100
+
+function helper n:Int returns:Int {
+    return n * 2
+}
+
+function main {
+    echo "global:" $GLOBAL "top:" $TOP_LEVEL "helper:" (helper 7)
+}

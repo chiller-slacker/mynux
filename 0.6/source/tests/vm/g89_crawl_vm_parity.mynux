@@ -1,0 +1,30 @@
+import std.crawl
+import std.collections
+
+function main {
+    # run 与 vm 必须给出同一输出：同一份 HTML 上跑全部纯逻辑导出。
+    let html "<html><head><title>VM 对齐</title><meta name='description' content='desc'><link rel='canonical' href='/c'></head><body><a href='/1'>1</a><a href='/2'>2</a><ul><li>a</li><li>b</li></ul></body></html>"
+
+    echo "title:" (crawl.title "$html")
+    let m crawl.meta "$html"
+    echo "meta:" $m.title $m.description $m.canonical
+    echo "links:" (crawl.links "$html" "http://h.test/")
+    echo "select:" (crawl.select "$html" "li")
+    echo "attr:" (crawl.select_attr "$html" "a" "href")
+    echo "entities:" (crawl.entities "&lt;x&gt;")
+
+    let robots "User-agent: *\nDisallow: /*.tmp$\n"
+    echo "robots-tmp:" (crawl.robots_allowed "$robots" "bot" "/a.tmp")
+    echo "robots-txt:" (crawl.robots_allowed "$robots" "bot" "/a.txt")
+
+    # fetch 的结果必须字段一致（键数与顺序一致）
+    let r crawl.fetch "http://127.0.0.1:1/"
+    let keys collections.keys $r
+    echo "keys:" $keys
+    echo "kind:" $r.error_kind "ok:" $r.ok "bytes:" $r.bytes.len
+
+    let seeds (collections.list "http://127.0.0.1:1/")
+    let opts (collections.map "max_attempts" 1 "timeout_ms" 200)
+    let stats crawl.crawl_stats $seeds $opts
+    echo "stats:" $stats.stats.pages $stats.stats.errors
+}

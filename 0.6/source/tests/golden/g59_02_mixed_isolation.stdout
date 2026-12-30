@@ -1,0 +1,4 @@
+cancel-a: true
+gamma:two
+boom: TypeError: + 只支持 Int+Int、Float+Float、Text+Text，实际为 Int+Text
+cancel: Future 对应的异步任务已取消

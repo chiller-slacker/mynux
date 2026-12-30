@@ -1,0 +1,17 @@
+class Box {
+    field ref Any
+    constructor r:Any {
+        set self.ref r
+    }
+}
+
+function main {
+    let a collections.list 1
+    collections.push $a $a
+    let m collections.map "self" 1
+    collections.set $m "self" $m
+    let b Box null
+    set b.ref b
+    echo "list-eq:" (a == a) "map-eq:" (m == m) "box-eq:" (b == b)
+    echo "len:" (a.len) (m.len)
+}

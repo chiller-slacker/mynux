@@ -1,0 +1,26 @@
+import std.collections
+
+enum Shape { Rect(w, h, color) Circle(r) }
+
+function main {
+    let a Shape.Rect(3, 4, "red")
+    echo $a
+    let b Shape.Circle(9)
+    echo $b
+    match a {
+        case Shape.Rect(w, h, color) { echo "rect:" $w "x" $h ":" $color }
+        case Shape.Circle(r) { echo "circle:" $r }
+    }
+    match b {
+        case Shape.Rect(w, h, color) { echo "rect:" $w "x" $h ":" $color }
+        case Shape.Circle(r) { echo "circle:" $r }
+    }
+    let items collections.list $a $b
+    for it in items {
+        match it {
+            case Shape.Rect(w, h, color) { echo "store:rect:" $w $h $color }
+            case Shape.Circle(r) { echo "store:circle:" $r }
+        }
+    }
+    echo "eq:" (Shape.Rect(3, 4, "red") == a) (Shape.Rect(3, 5, "red") == a) (Shape.Circle(9) == b)
+}

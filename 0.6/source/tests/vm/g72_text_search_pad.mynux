@@ -1,0 +1,19 @@
+# 0.6 text 查找/填充/重复：三后端逐字节一致。
+import std.text
+
+function main {
+    echo "startswith:" (text.startswith "hello" "he")
+    echo "not-startswith:" (text.startswith "hello" "eh")
+    echo "endswith:" (text.endswith "hello" "lo")
+    echo "not-endswith:" (text.endswith "hello" "el")
+    echo "index_of:" (text.index_of "hello" "ll")
+    echo "index_of-miss:" (text.index_of "hello" "zz")
+    echo "index_of-cn:" (text.index_of "中文abc" "a")
+    echo "repeat:" (text.repeat "ab" 3)
+    echo "repeat-zero:" (text.repeat "ab" 0)
+    echo "pad_left:" (text.pad_left "7" 3 "0")
+    echo "pad_right:" (text.pad_right "ab" 5 "-")
+    echo "pad_left-multi:" (text.pad_left "x" 5 "ab")
+    echo "pad_right-wide:" (text.pad_right "abcdef" 3 "*")
+    return 0
+}

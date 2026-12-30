@@ -1,0 +1,6 @@
+bare: ["1", "2", "3"]
+wrapped: ["1", "2", "3"]
+mixed: ["x", "y", "z"]
+links: ["http://h.test/x", "http://h.test/y", "http://h.test/z"]
+attrs: ["/x", "/y", "/z"]
+nested: ["1", "2", "3", "4"]

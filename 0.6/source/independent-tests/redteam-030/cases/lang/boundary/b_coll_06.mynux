@@ -1,0 +1,5 @@
+function main {
+    let l collections.list 1 2
+    echo (collections.len $l)
+    echo (collections.len "abc")
+}

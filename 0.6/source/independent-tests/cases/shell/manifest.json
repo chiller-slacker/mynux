@@ -1,0 +1,450 @@
+[
+  {
+    "id": "kw_01",
+    "bucket": "keyword-literal",
+    "title": "保留关键字作为 printf 裸参数",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "kw_02",
+    "bucket": "keyword-literal",
+    "title": "关键字与普通词混合 argv",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "kw_03",
+    "bucket": "keyword-literal",
+    "title": "关键字作为选项值/词内片段",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "quote_01",
+    "bucket": "quotes-argv",
+    "title": "双引号内空格不拆词",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "quote_02",
+    "bucket": "quotes-argv",
+    "title": "单引号保留美元与反斜杠",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "quote_03",
+    "bucket": "quotes-argv",
+    "title": "相邻引号拼接",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "quote_04",
+    "bucket": "quotes-argv",
+    "title": "空字符串参数",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "quote_05",
+    "bucket": "quotes-argv",
+    "title": "转义引号与词内空格",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "quote_06",
+    "bucket": "quotes-argv",
+    "title": "双引号内命令替换",
+    "classification": "contract-diff",
+    "notes": "捕获去尾换行后为单字符串；shell 按内部换行做词拆分，属契约设计差异"
+  },
+  {
+    "id": "opt_01",
+    "bucket": "options",
+    "title": "短选项与等号选项",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "opt_02",
+    "bucket": "options",
+    "title": "-- 结束选项解析",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "opt_03",
+    "bucket": "options",
+    "title": "连字符开头的参数不是选项",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "var_01",
+    "bucket": "variables",
+    "title": "未设置变量展开为空",
+    "classification": "contract-diff",
+    "notes": "未设置变量展开为空词：shell 丢弃空字段，mynux 保留一个空 argv，记录为设计性差异"
+  },
+  {
+    "id": "var_01b",
+    "bucket": "variables",
+    "title": "未设置变量在词内拼接",
+    "classification": "contract-diff",
+    "notes": "未设置变量在词内拼接的去词/保留行为两侧策略不同，记录为设计性差异"
+  },
+  {
+    "id": "var_02",
+    "bucket": "variables",
+    "title": "退出码变量 $?",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "var_03",
+    "bucket": "variables",
+    "title": "环境变量前缀后只读子进程",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "var_04",
+    "bucket": "variables",
+    "title": "变量在词中拼接（前缀仅作用于子进程）",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "glob_01",
+    "bucket": "glob",
+    "title": "通配符匹配当前目录文件",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "glob_02",
+    "bucket": "glob",
+    "title": "引号内通配符不展开",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "glob_03",
+    "bucket": "glob",
+    "title": "无匹配通配符保留原模式",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "glob_04",
+    "bucket": "glob",
+    "title": "字符类通配",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "pipe_01",
+    "bucket": "pipes",
+    "title": "两阶段管道 sort | sed",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "pipe_02",
+    "bucket": "pipes",
+    "title": "三阶段管道",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "pipe_03",
+    "bucket": "pipes",
+    "title": "管道接 wc 字符数",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "pipe_04",
+    "bucket": "pipes",
+    "title": "管道内命令替换",
+    "classification": "contract-diff",
+    "notes": "管道内捕获换行拆分差异，同 quote_06"
+  },
+  {
+    "id": "redir_01",
+    "bucket": "redirect",
+    "title": "stdout 覆盖与追加",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "redir_02",
+    "bucket": "redirect",
+    "title": "stdin 重定向",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "redir_03",
+    "bucket": "redirect",
+    "title": "stderr 重定向到文件",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "redir_04",
+    "bucket": "redirect",
+    "title": "stderr 追加",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "redir_05",
+    "bucket": "redirect",
+    "title": "2>&1 合并顺序",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "redir_06",
+    "bucket": "redirect",
+    "title": "先 2>&1 再重定向 stdout",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "logic_01",
+    "bucket": "logic",
+    "title": "&& 短路成功",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "logic_02",
+    "bucket": "logic",
+    "title": "|| 短路失败",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "logic_03",
+    "bucket": "logic",
+    "title": "分号串联与退出码",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "logic_04",
+    "bucket": "logic",
+    "title": "&& 失败后 || 兜底",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "logic_05",
+    "bucket": "logic",
+    "title": "空语句分号",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "env_01",
+    "bucket": "env-prefix",
+    "title": "环境前缀只影响子进程",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "env_02",
+    "bucket": "env-prefix",
+    "title": "带空格的值加引号",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "neg_01",
+    "bucket": "negatives",
+    "title": "裸负数参数",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "neg_02",
+    "bucket": "negatives",
+    "title": "负数经 -- 传递",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "neg_03",
+    "bucket": "negatives",
+    "title": "test 数值比较",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "tf_01",
+    "bucket": "true-false",
+    "title": "独立 true/false 退出码",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "tf_02",
+    "bucket": "true-false",
+    "title": "内建 true/false 命令链",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "nf_01",
+    "bucket": "notfound",
+    "title": "不存在的外部命令退出 127",
+    "classification": "compare",
+    "notes": "期望退出码 127；stderr 含 not found"
+  },
+  {
+    "id": "nf_02",
+    "bucket": "notfound",
+    "title": "不存在命令经管道后的退出码",
+    "classification": "contract-diff",
+    "notes": "mynux 管道首阶段失败即整体失败取首个失败码；shell 取末位命令状态"
+  },
+  {
+    "id": "path_01",
+    "bucket": "paths",
+    "title": "HOME 展开",
+    "classification": "env-diff",
+    "notes": "HOME 可用性/取值随平台与参考 shell 环境不同"
+  },
+  {
+    "id": "path_02",
+    "bucket": "paths",
+    "title": "pwd 内建",
+    "classification": "env-diff",
+    "notes": "路径分隔符 / 与 \\ 及绝对路径随平台不同，单独标注"
+  },
+  {
+    "id": "path_03",
+    "bucket": "paths",
+    "title": "相对路径脚本调用",
+    "classification": "compare",
+    "notes": "同目录提供 m_helper.sh"
+  },
+  {
+    "id": "path_04",
+    "bucket": "paths",
+    "title": "绝对路径 echo 命令",
+    "classification": "skip",
+    "notes": "Windows BusyBox 无 /bin/echo 绝对路径；仅 Linux 侧可参考"
+  },
+  {
+    "id": "rnd_01",
+    "bucket": "random-argv",
+    "title": "随机 argv 组合 #1",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "rnd_02",
+    "bucket": "random-argv",
+    "title": "随机 argv 组合 #2",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "rnd_03",
+    "bucket": "random-argv",
+    "title": "随机 argv 组合 #3",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "rnd_04",
+    "bucket": "random-argv",
+    "title": "随机 argv 组合 #4",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "rnd_05",
+    "bucket": "random-argv",
+    "title": "随机 argv 组合 #5",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "rnd_06",
+    "bucket": "random-argv",
+    "title": "随机 argv 组合 #6",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "rnd_07",
+    "bucket": "random-argv",
+    "title": "随机 argv 组合 #7",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "rnd_08",
+    "bucket": "random-argv",
+    "title": "随机 argv 组合 #8",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "sub_01",
+    "bucket": "substitution",
+    "title": "命令替换链式输出",
+    "classification": "contract-diff",
+    "notes": "捕获换行/词拆分差异"
+  },
+  {
+    "id": "sub_02",
+    "bucket": "substitution",
+    "title": "词中命令替换",
+    "classification": "compare",
+    "notes": ""
+  },
+  {
+    "id": "gap_brace",
+    "bucket": "known-gap",
+    "title": "${var} 大括号展开",
+    "classification": "known-gap",
+    "notes": "命令层未解析 ${...} 大括号（规范 §5.2 与实现存在偏差），解析期报错"
+  },
+  {
+    "id": "gap_assign",
+    "bucket": "known-gap",
+    "title": "shell 裸赋值语句",
+    "classification": "known-gap",
+    "notes": "独立 shell 赋值语句不属于命令层；语言内绑定走 let/set"
+  },
+  {
+    "id": "gap_capture_redir",
+    "bucket": "known-gap",
+    "title": "捕获内重定向",
+    "classification": "known-gap",
+    "notes": "$() 捕获内部暂不解析重定向"
+  },
+  {
+    "id": "shellflow_01",
+    "bucket": "shell-control-flow",
+    "title": "shell if 条件（契约外，跳过）",
+    "classification": "skip",
+    "notes": "shell if/[ ] 条件控制流不在 0.3 命令层契约内"
+  },
+  {
+    "id": "shellflow_02",
+    "bucket": "shell-control-flow",
+    "title": "shell for 列表（契约外，跳过）",
+    "classification": "skip",
+    "notes": "shell for-in 列表遍历不属于 Mynux 命令层语义"
+  }
+]

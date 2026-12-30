@@ -1,0 +1,8 @@
+tests/.tmp_gold_glob/a.rs tests/.tmp_gold_glob/b.rs
+tests/.tmp_gold_glob/*.rs
+name=Mynux n=3 status=0
+spaces: a b single: 'q'
+sub-ok
+nested:yes
+ab
+FOO=val

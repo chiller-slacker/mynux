@@ -1,0 +1,7 @@
+entity-amp: a & b
+entity-num: 你好
+entity-hex: 你好
+entity-quote: "x" 'y'
+entity-unknown-kept: &nosuchentity;
+plain-unchanged: no & ampersand
+gbk-p: ["中文段落", "second"]

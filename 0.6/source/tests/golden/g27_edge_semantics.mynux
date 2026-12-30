@@ -1,0 +1,49 @@
+import std.collections
+import std.fs
+import std.json
+
+function makeShared base:Int {
+    function add n:Int returns:Int {
+        set base base + n
+        return base
+    }
+    function scaled n:Int returns:Int {
+        return base * n
+    }
+    return (collections.list $add $scaled)
+}
+
+function recurse n:Int returns:Int {
+    return (recurse (n + 1))
+}
+
+function accept x:Any returns:Any {
+    return x
+}
+
+function main {
+    let max 9223372036854775807
+    let min (max + 1)
+    echo "min-neg:" (-min) "min-rem:" (min % -1)
+
+    try { let x 1 / 0 } catch e { echo "int-div-zero" }
+    try { let x 1 % 0 } catch e { echo "int-mod-zero" }
+    try { let x 1.0 / 0.0 } catch e { echo "float-div-zero" }
+    try { let x 1.0 % 0.0 } catch e { echo "float-mod-zero" }
+    try { let x (missing + 1) } catch e { echo "undefined" }
+    try { set missing 1 } catch e { echo "set-undefined" }
+    const fixed 1
+    try { set fixed 2 } catch e { echo "immutable" }
+
+    let closures makeShared 10
+    let add collections.get $closures 0
+    let scaled collections.get $closures 1
+    echo "closure:" (add 2) (scaled 3) (add 1) (scaled 2)
+    echo "any:" (accept "ok")
+
+    let ranges collections.range $min (min + 3)
+    echo "range:" (ranges.join ",")
+    try { let x fs.read_file "tests/.definitely_missing_mynux_file" } catch e { echo "fs-error" }
+    try { let x json.parse "{bad" } catch e { echo "json-error" }
+    try { recurse 0 } catch e { echo "depth-caught" }
+}

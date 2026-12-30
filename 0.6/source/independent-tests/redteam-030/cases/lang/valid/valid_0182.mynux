@@ -1,0 +1,26 @@
+function risky n:Int returns:Int {
+    if n < 0 {
+        throw "negative"
+    }
+    return n * 2
+}
+
+function main {
+    try {
+        echo "risky:" (risky 5)
+    } catch e {
+        echo "caught:" $e.message
+    }
+    try {
+        let bad 1 + "2"
+        echo $bad
+    } catch e {
+        echo "type-caught:" $e.code
+    }
+    try {
+        let z 10 / 0
+        echo $z
+    } catch e {
+        echo "div-caught"
+    }
+}

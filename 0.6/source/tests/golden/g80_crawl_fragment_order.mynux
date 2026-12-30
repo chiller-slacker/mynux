@@ -1,0 +1,19 @@
+import std.crawl
+
+function main {
+    let bare "<a>1</a><a>2</a><a>3</a>"
+    echo "bare:" (crawl.select "$bare" "a")
+
+    let wrapped "<div><a>1</a><a>2</a><a>3</a></div>"
+    echo "wrapped:" (crawl.select "$wrapped" "a")
+
+    let mixed "<p>x</p><span>y</span><em>z</em>"
+    echo "mixed:" (crawl.select "$mixed" "p, span, em")
+
+    let linked "<a href='/x'>1</a><a href='/y'>2</a><a href='/z'>3</a>"
+    echo "links:" (crawl.links "$linked" "http://h.test/base/")
+    echo "attrs:" (crawl.select_attr "$linked" "a" "href")
+
+    let nested "<ul><li>1</li><li>2</li></ul><ul><li>3</li><li>4</li></ul>"
+    echo "nested:" (crawl.select "$nested" "li")
+}

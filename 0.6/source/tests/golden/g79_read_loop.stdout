@@ -1,0 +1,6 @@
+lines: 4
+values: ["alpha", "beta", "", "gamma"]
+len: 4
+idx2:[  ]
+last: gamma
+status: 0

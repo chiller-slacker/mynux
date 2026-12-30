@@ -1,0 +1,9 @@
+NEGATIVE-TIMEOUT | TypeError: crawl 选项 'timeout_ms' 超出范围：需要 0..=86400000 的整数，实际 -1
+WRONG-TYPE-BOOL | TypeError: crawl 选项 'follow_redirects' 需要 Bool，实际为 Text
+WRONG-TYPE-TEXT | TypeError: crawl 选项 'user_agent' 需要 Text，实际为 Int
+REDIRECT-OUT-OF-RANGE | TypeError: crawl 选项 'max_redirects' 超出范围：需要 0..=255 的整数，实际 999
+ATTEMPTS-ZERO | TypeError: crawl 选项 'max_attempts' 超出范围：需要 1..=16 的整数，实际 0
+BAD-METHOD | TypeError: crawl 选项 'method' 不是合法 HTTP 方法：'GE T'
+BAD-BODY | TypeError: crawl 选项 'body' 需要 Text 或字节 List，实际为 Map
+BAD-HEADERS | TypeError: crawl 选项 'headers' 的表头 'X' 需要 Text/Int/Float/Bool，实际为 List
+valid-ok: false kind: network

@@ -1,0 +1,24 @@
+# 0.6 `while (read line)` 用真实 stdin 跑完整循环：空行必须产出 "" + true，
+# 不能被当成 EOF 截断循环；循环在真 EOF 处自然结束，进程状态为 0。
+# g79_read_loop.stdin 提供四行（第三行为空行）：
+#   alpha
+#   beta
+#   （空行）
+#   gamma
+import std.collections
+
+function main {
+    let count 0
+    let acc collections.list
+    while (read line) {
+        collections.push $acc $line
+        set count count + 1
+    }
+    echo "lines:" $count
+    echo "values:" $acc
+    echo "len:" (collections.len $acc)
+    echo "idx2:[" (collections.get $acc 2) "]"
+    echo "last:" (collections.get $acc 3)
+    echo "status:" $?
+    return 0
+}

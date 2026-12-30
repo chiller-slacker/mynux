@@ -1,0 +1,57 @@
+import std.collections
+
+class Box {
+    field value Int
+
+    constructor value:Int {
+        set self.value value
+    }
+}
+
+function mutate n:Int items:List mapping:Map returns:Int {
+    set n n + 100
+    items.push 4
+    mapping.set "added" $n
+    return n
+}
+
+function bump box:Box {
+    set box.value box.value + 1
+}
+
+function makeAdder base:Int {
+    function inner n:Int returns:Int {
+        return base + n
+    }
+    return inner
+}
+
+function main {
+    echo "div:" (7 / 2) "mod:" (7 % 2)
+    echo "neg-div:" (-7 / 2) "neg-mod:" (-7 % 2)
+    let max 9223372036854775807
+    let min (max + 1)
+    echo "wrap:" $min
+    echo "min-div:" (min / -1)
+
+    let x 10
+    if true {
+        let x 20
+        echo "inner:" $x
+    }
+    echo "outer:" $x
+
+    let original 5
+    let items collections.list 1 2
+    let mapping collections.map "initial" 1
+    let returned mutate $original $items $mapping
+    echo "scalar:" $original "returned:" $returned
+    echo "list:" (items.join ",") "map-added:" $mapping.added
+
+    let box Box 8
+    bump $box
+    echo "object:" $box.value
+
+    let add5 makeAdder 5
+    echo "closure:" (add5 7)
+}

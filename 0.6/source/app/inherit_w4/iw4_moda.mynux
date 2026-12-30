@@ -1,0 +1,13 @@
+module app.inherit_w4.iw4_moda
+
+pub class Base {
+    field tag Text
+
+    constructor tag:Text {
+        set self.tag tag
+    }
+
+    method describe returns:Text {
+        return "moda:" + self.tag
+    }
+}

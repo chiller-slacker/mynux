@@ -1,0 +1,11 @@
+[package]
+name = "mynux-resolver"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mynux-ast = { workspace = true }
+
+[dev-dependencies]
+mynux-parser = { workspace = true }
+

@@ -1,0 +1,1 @@
+touch m_glob_c.rs; printf '%s\n' 'm_glob_*.rs' "m_glob_*"

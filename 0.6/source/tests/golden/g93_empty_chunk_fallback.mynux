@@ -1,0 +1,6 @@
+# 空函数体（有形参、从未调用）是良性的「无代码」情形：native 不得因此 rc=2。
+function h a:Int b:Int returns:Int {
+}
+function main {
+  echo "main ok"
+}

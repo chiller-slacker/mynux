@@ -1,0 +1,8 @@
+count: 3
+one:[ alpha ]
+two:[ two words ]
+three:[ 3 ]
+nine:[  ]
+all: ["alpha", "two words", "3"]
+args: ["alpha", "two words", "3"]
+args-len: 3

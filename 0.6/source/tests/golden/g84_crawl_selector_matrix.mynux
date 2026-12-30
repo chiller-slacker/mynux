@@ -1,0 +1,31 @@
+import std.crawl
+
+function main {
+    let html "<ul class='list'><li class='item' data-role='a'>1</li><li class='item' data-role='b'>2</li><li class='item last' data-role='a'>3</li></ul><div id='main'><span>s1</span><span>s2</span></div><a href='/l1'>l1</a><a href='/l2'>l2</a>"
+
+    echo "class:" (crawl.select "$html" ".item")
+    echo "id:" (crawl.select "$html" "#main span")
+    echo "attr:" (crawl.select "$html" "[data-role=a]")
+    echo "child:" (crawl.select "$html" "ul > li")
+    echo "first:" (crawl.select "$html" "li:first-child")
+    echo "last:" (crawl.select "$html" "li:last-child")
+    echo "nth:" (crawl.select "$html" "li:nth-child(2)")
+    echo "not:" (crawl.select "$html" "li:not(.last)")
+    echo "suffix:" (crawl.select_attr "$html" "a[href$='2']" "href")
+    echo "prefix:" (crawl.select_attr "$html" "[href^='/l']" "href")
+    echo "contains:" (crawl.select_attr "$html" "[href*='l1']" "href")
+    echo "word:" (crawl.select "$html" "li[class~=last]")
+    echo "union:" (crawl.select "$html" ".last, #main span")
+    echo "adjacent:" (crawl.select "$html" "li + li")
+
+    try {
+        crawl.select "$html" ""
+    } catch e {
+        echo "empty-selector:" $e.message
+    }
+    try {
+        crawl.select "$html" ":bogus"
+    } catch e {
+        echo "bad-pseudo:" $e.message
+    }
+}
